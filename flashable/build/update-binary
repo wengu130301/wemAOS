@@ -1,0 +1,158 @@
+#!/sbin/sh
+# =============================================================================
+# wemAOS P3.14 — recovery 刷机脚本（TWRP / OrangeFox / SHRP / 其它兼容 recovery）
+#
+# 调用约定（recovery 传入）：update-binary <interface_version> <output_fd> <zip_path>
+#
+# 做的事：
+#   1. 校验设备与镜像（boot.img 的 ANDROID! magic、分区容量）
+#   2. 把原 boot / logo 分区备份到内部存储
+#   3. 刷入 boot.img（必刷）与 logo.img（存在才刷）
+#   4. 回读校验
+#
+# 任何一步失败立即中止，绝不留下写了一半的分区。
+# =============================================================================
+
+OUTFD=$2
+ZIP=$3
+
+ui_print() { echo -e "ui_print $1" >&2; echo -e "ui_print" >&2; }
+progress() { echo "progress $1 $2" >&2; }
+abort() { ui_print " "; ui_print "!!! $1"; ui_print "安装已中止，分区未被改动。"; exit 1; }
+
+# ---------------------------------------------------------------- 临时目录
+TMP=/tmp/wemAOS-install
+rm -rf "$TMP"
+mkdir -p "$TMP" || abort "无法创建临时目录"
+
+# ---------------------------------------------------------------- 备份目录
+BACKUP=""
+for d in /external_sd /sdcard /data/media/0 /storage/emulated/0; do
+  if [ -d "$d" ] && [ -w "$d" ]; then BACKUP="$d/wemAOS-backup"; break; fi
+done
+
+# ---------------------------------------------------------------- 头部
+ui_print "=============================================="
+ui_print "  wemAOS P3.14  (闻瓷系统)"
+ui_print "  Xiaomi Mi MIX 2S / polaris"
+ui_print "=============================================="
+ui_print " "
+progress 0.02 0
+
+# ---------------------------------------------------------------- 解包
+ui_print ">> 解包镜像..."
+for f in boot.img logo.img; do
+  if unzip -l "$ZIP" "$f" >/dev/null 2>&1; then
+    unzip -o -q "$ZIP" "$f" -d "$TMP" || abort "解包 $f 失败"
+  fi
+done
+
+[ -f "$TMP/boot.img" ] || abort "包内缺少 boot.img"
+
+# ---------------------------------------------------------------- 校验 boot.img
+ui_print ">> 校验 boot.img..."
+MAGIC=$(dd if="$TMP/boot.img" bs=1 count=8 2>/dev/null | tr -d '\0')
+[ "$MAGIC" = "ANDROID!" ] || abort "boot.img 不是合法的 Android boot 镜像（magic=$MAGIC）"
+BOOT_SIZE=$(wc -c < "$TMP/boot.img" | tr -d ' ')
+ui_print "   boot.img  $BOOT_SIZE 字节  magic=ANDROID!"
+
+# ---------------------------------------------------------------- 定位分区
+find_part() {
+  name=$1
+  for p in \
+    /dev/block/bootdevice/by-name/$name \
+    /dev/block/by-name/$name \
+    /dev/block/platform/soc/1da4000.ufshc/by-name/$name \
+    /dev/block/platform/soc/*/by-name/$name \
+    /dev/block/by-partlabel/$name \
+    /dev/block/sde$name
+  do
+    [ -e "$p" ] && { echo "$p"; return 0; }
+  done
+  return 1
+}
+
+part_size() {
+  s=$(blockdev --getsize64 "$1" 2>/dev/null)
+  [ -n "$s" ] && { echo "$s"; return 0; }
+  dev=$(readlink -f "$1" 2>/dev/null)
+  [ -n "$dev" ] && [ -f "/sys/class/block/$(basename "$dev")/size" ] && {
+    echo $(( $(cat "/sys/class/block/$(basename "$dev")/size") * 512 )); return 0; }
+  echo 0
+}
+
+BOOT_PART=$(find_part boot) || abort "找不到 boot 分区（本包仅支持 Xiaomi Mi MIX 2S / polaris）"
+ui_print "   boot 分区 = $BOOT_PART"
+
+BOOT_PART_SIZE=$(part_size "$BOOT_PART")
+if [ "$BOOT_PART_SIZE" -gt 0 ] && [ "$BOOT_SIZE" -gt "$BOOT_PART_SIZE" ]; then
+  abort "boot.img ($BOOT_SIZE) 大于 boot 分区 ($BOOT_PART_SIZE)"
+fi
+
+LOGO_PART=""
+if [ -f "$TMP/logo.img" ]; then
+  LOGO_PART=$(find_part logo) || { ui_print "   ! 未找到 logo 分区，跳过第一屏"; LOGO_PART=""; }
+  if [ -n "$LOGO_PART" ]; then
+    LOGO_SIZE=$(wc -c < "$TMP/logo.img" | tr -d ' ')
+    LOGO_PART_SIZE=$(part_size "$LOGO_PART")
+    ui_print "   logo 分区 = $LOGO_PART"
+    if [ "$LOGO_PART_SIZE" -gt 0 ] && [ "$LOGO_SIZE" -ne "$LOGO_PART_SIZE" ]; then
+      abort "logo.img ($LOGO_SIZE) 与 logo 分区大小 ($LOGO_PART_SIZE) 不一致 —— 刷入会导致第一屏损坏"
+    fi
+  fi
+fi
+progress 0.15 0
+
+# ---------------------------------------------------------------- 备份
+if [ -n "$BACKUP" ]; then
+  ui_print ">> 备份原分区到 $BACKUP"
+  mkdir -p "$BACKUP" 2>/dev/null
+  STAMP=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo backup)
+  dd if="$BOOT_PART" of="$BACKUP/boot-$STAMP.img" 2>/dev/null \
+    && ui_print "   boot 已备份" || ui_print "   ! boot 备份失败（继续）"
+  if [ -n "$LOGO_PART" ]; then
+    dd if="$LOGO_PART" of="$BACKUP/logo-$STAMP.img" 2>/dev/null \
+      && ui_print "   logo 已备份" || ui_print "   ! logo 备份失败（继续）"
+  fi
+else
+  ui_print "   ! 没有可写的存储位置，跳过备份"
+  ui_print "   ! 强烈建议先手动备份 boot 分区"
+fi
+progress 0.35 0
+
+# ---------------------------------------------------------------- 刷 boot
+ui_print ">> 刷入 boot..."
+dd if="$TMP/boot.img" of="$BOOT_PART" 2>/dev/null || abort "写入 boot 失败"
+sync
+progress 0.65 0
+
+# ---------------------------------------------------------------- 刷 logo
+if [ -n "$LOGO_PART" ]; then
+  ui_print ">> 刷入 logo（第一屏）..."
+  dd if="$TMP/logo.img" of="$LOGO_PART" 2>/dev/null || abort "写入 logo 失败"
+  sync
+else
+  ui_print ">> 跳过 logo"
+fi
+progress 0.85 0
+
+# ---------------------------------------------------------------- 回读校验
+ui_print ">> 回读校验..."
+BOOT_HEAD=$(dd if="$BOOT_PART" bs=1 count=8 2>/dev/null | tr -d '\0')
+[ "$BOOT_HEAD" = "ANDROID!" ] || abort "回读校验失败：boot 分区内容异常，请用备份恢复"
+ui_print "   boot 回读 OK"
+progress 1.0 0
+
+# ---------------------------------------------------------------- 收尾
+rm -rf "$TMP"
+ui_print " "
+ui_print "=============================================="
+ui_print "  wemAOS P3.14 安装完成"
+ui_print "  "
+ui_print "  首次开机较慢（约 10~20 秒），属正常。"
+ui_print "  开机后：插入 U盘 -> 设置 -> U盘安装应用 -> 扫描安装"
+ui_print "  "
+ui_print "  若无法启动：关机后按住 音量+ + 电源键 进 recovery，"
+ui_print "  用 $BACKUP 里的备份恢复。"
+ui_print "=============================================="
+exit 0

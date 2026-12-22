@@ -1,0 +1,86 @@
+# name:计数器
+
+COL_BG    = 0xFF0B0C10
+COL_CARD  = 0xFF15171D
+COL_BTN   = 0xFF232730
+COL_TEXT  = 0xFFF3EFE4
+COL_DIM   = 0xFF8F8A80
+COL_ACC   = 0xFFE1552A
+
+st = {"n": 0, "last": ""}
+
+def text_center(cx, y, s, size, color):
+    wem.text(cx - wem.text_width(s, size) / 2, y, s, size, color)
+
+def in_rect(x, y, rx, ry, rw, rh):
+    if x < rx or x > rx + rw:
+        return False
+    if y < ry or y > ry + rh:
+        return False
+    return True
+
+def to_int(s):
+    if s == None:
+        return 0
+    v = 0
+    i = 0
+    while i < len(s):
+        c = ord(s[i])
+        if c < 48 or c > 57:
+            return 0
+        v = v * 10 + (c - 48)
+        i += 1
+    return v
+
+def on_start():
+    saved = wem.file_read("count")
+    if saved != None:
+        st["n"] = to_int(saved)
+
+def save():
+    wem.file_write("count", str(st["n"]))
+
+def on_frame(t):
+    wem.clear(COL_BG)
+
+    wem.text(96, 150, "计数器", 48, COL_TEXT)
+    wem.text(96, 220, sys.version(), 20, COL_DIM)
+
+    wem.round_rect(60, 340, 960, 420, 48, COL_CARD)
+    text_center(540, 460, str(st["n"]), 120, COL_ACC)
+    text_center(540, 640, "电量 " + str(sys.battery()) + "%  ·  " + sys.clock_sec(), 24, COL_DIM)
+
+    wem.round_rect(180, 860, 320, 140, 40, COL_BTN)
+    text_center(340, 905, "-1", 48, COL_TEXT)
+
+    wem.round_rect(580, 860, 320, 140, 40, COL_BTN)
+    text_center(740, 905, "+1", 48, COL_TEXT)
+
+    wem.round_rect(180, 1060, 720, 140, 40, COL_BTN)
+    text_center(540, 1105, "归零", 40, COL_TEXT)
+
+    wem.text(96, 1300, "上次输入：" + st["last"], 24, COL_DIM)
+    wem.text(96, 1980, "音量+ / 音量- 也能加减", 20, COL_DIM)
+
+def on_down(x, y):
+    if in_rect(x, y, 180, 860, 320, 140):
+        st["n"] -= 1
+        save()
+    elif in_rect(x, y, 580, 860, 320, 140):
+        st["n"] += 1
+        save()
+    elif in_rect(x, y, 180, 1060, 720, 140):
+        st["n"] = 0
+        save()
+        sys.toast("已归零")
+
+def on_key(code):
+    if code == 114:        # 音量+
+        st["n"] += 1
+        save()
+    elif code == 115:      # 音量−
+        st["n"] -= 1
+        save()
+
+def on_input(text):
+    st["last"] = text

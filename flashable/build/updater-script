@@ -1,0 +1,37 @@
+# wemAOS P3.14 — edify 备用脚本
+#
+# 绝大多数 recovery（TWRP / OrangeFox / SHRP）会优先执行同目录下的 update-binary
+# （本包的 update-binary 是一个带完整校验与自动备份的 shell 脚本），本文件不会被用到。
+#
+# 只有当你的 recovery 使用「编译版 updater + edify」模式时才会执行这里。
+# edify 表达力有限：没有镜像 magic 校验、没有分区容量校验、没有自动备份。
+# 如果可以，优先使用 update-binary 路径，或改用 fastboot 手动刷入（见 docs/刷机指南.md）。
+
+ui_print("==============================================");
+ui_print("  wemAOS P3.14  (闻瓷系统)");
+ui_print("  Xiaomi Mi MIX 2S / polaris");
+ui_print("==============================================");
+ui_print(" ");
+ui_print("注意：本路径不做镜像校验与自动备份。");
+ui_print(" ");
+
+ui_print(">> 解包 boot.img");
+assert(package_extract_file("boot.img", "/tmp/wem-boot.img"));
+
+ui_print(">> 刷入 boot");
+assert(run_program("/sbin/dd", "if=/tmp/wem-boot.img", "of=/dev/block/bootdevice/by-name/boot"));
+assert(run_program("/sbin/sync"));
+
+ui_print(">> 解包 logo.img");
+assert(package_extract_file("logo.img", "/tmp/wem-logo.img"));
+
+ui_print(">> 刷入 logo（第一屏）");
+assert(run_program("/sbin/dd", "if=/tmp/wem-logo.img", "of=/dev/block/bootdevice/by-name/logo"));
+assert(run_program("/sbin/sync"));
+
+ui_print(" ");
+ui_print("==============================================");
+ui_print("  wemAOS P3.14 安装完成");
+ui_print("  首次开机较慢（约 10~20 秒），属正常。");
+ui_print("  开机后：插入 U盘 -> 设置 -> U盘安装应用 -> 扫描安装");
+ui_print("==============================================");

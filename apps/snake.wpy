@@ -1,0 +1,300 @@
+# name:贪吃蛇
+# 用户应用：经典贪吃蛇。滑动画布、点方向键、或用音量键转向。
+# 特意不依赖系统公共库 lib.wpy —— 真机 U 盘侧载不会替你拼 lib，用了会报「未定义的变量」。
+# 格子用一个整数表示（cell = y * COLS + x），这样「撞到自己」可以直接用 in 判断。
+# 列表的 == 是按引用的，[[x,y]] 这种写法没法比，所以不用它。
+
+COLS = 16
+ROWS = 16
+CELL = 56
+BX = 92
+BY = 290
+CELLS = COLS * ROWS
+
+# 方向：0=上 1=右 2=下 3=左
+DX = [0, 1, 0, -1]
+DY = [-1, 0, 1, 0]
+
+# 方向键
+BS = 190
+PADX = 235
+PADY = 1250
+
+g = {}
+
+def in_rect(x, y, rx, ry, rw, rh):
+    if x < rx or x > rx + rw:
+        return False
+    if y < ry or y > ry + rh:
+        return False
+    return True
+
+# 自带随机数（MINSTD Lehmer）。没有 random 内置函数。
+# seed 始终 < 2147483647，乘 48271 最大约 1e14，i64 不会溢出。
+def rnd(n):
+    g["seed"] = (g["seed"] * 48271) % 2147483647
+    return g["seed"] % n
+
+def text_center(cx, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(cx - w // 2, y, s, size, color)
+
+def text_right(xr, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(xr - w, y, s, size, color)
+
+# 最高分：只用数字字符自己算，不依赖 int() 对异常字符串的容错
+def load_best():
+    s = wem.file_read("best")
+    if s == None:
+        return 0
+    if len(s) == 0:
+        return 0
+    for ch in s:
+        if ch < "0" or ch > "9":
+            return 0
+    n = 0
+    for ch in s:
+        n = n * 10 + (ord(ch) - 48)
+    return n
+
+def save_best():
+    wem.file_write("best", str(g["best"]))
+
+def spawn_food():
+    sn = g["snake"]
+    if len(sn) >= CELLS:
+        g["won"] = 1
+        g["over"] = 1
+        return
+    f = rnd(CELLS)
+    n = 0
+    while f in sn and n < 600:
+        f = rnd(CELLS)
+        n += 1
+    g["food"] = f
+
+def new_game():
+    sn = []
+    cy = ROWS // 2
+    cx = COLS // 2
+    for i in range(4):
+        sn.append(cy * COLS + (cx - i))
+    g["snake"] = sn
+    g["dir"] = 1
+    g["ndir"] = 1
+    g["score"] = 0
+    g["over"] = 0
+    g["won"] = 0
+    g["paused"] = 2
+    g["step"] = 220
+    g["last"] = -1
+    g["sw"] = 0
+    g["sx"] = 0
+    g["sy"] = 0
+    spawn_food()
+
+def set_dir(d):
+    if g["over"] == 1:
+        return
+    # 不允许原地掉头
+    if (d + 2) % 4 == g["dir"]:
+        return
+    g["ndir"] = d
+
+def game_over():
+    g["over"] = 1
+    if g["score"] > g["best"]:
+        g["best"] = g["score"]
+        save_best()
+
+def step_move():
+    sn = g["snake"]
+    h = sn[0]
+    d = g["ndir"]
+    nx = h % COLS + DX[d]
+    ny = h // COLS + DY[d]
+    if nx < 0 or nx >= COLS:
+        game_over()
+        return
+    if ny < 0 or ny >= ROWS:
+        game_over()
+        return
+    nh = ny * COLS + nx
+    # 尾巴这一步会移走，所以撞到最后一节不算撞自己
+    n = len(sn)
+    for i in range(n - 1):
+        if sn[i] == nh:
+            game_over()
+            return
+    g["dir"] = d
+    sn.insert(0, nh)
+    if nh == g["food"]:
+        g["score"] += 1
+        if g["step"] > 90:
+            g["step"] -= 8
+        spawn_food()
+    else:
+        sn.pop()
+
+def pad_button(x, y, label):
+    wem.round_rect(x, y, BS, BS, 28, 0xFF15171D)
+    text_center(x + BS // 2, y + BS // 2 - 18, label, 32, 0xFFF3EFE4)
+
+def draw():
+    wem.clear(0xFF0B0C10)
+    wem.glow(880, 260, 600, 0x263FB6A8, 0.5)
+    wem.glow(160, 1870, 540, 0x22E1552A, 0.5)
+
+    wem.text(72, 96, "贪吃蛇", 40, 0xFFF3EFE4)
+    wem.text(72, 176, "得分 " + str(g["score"]), 22, 0xFF3FB6A8)
+    text_right(988, 176, "最高 " + str(g["best"]), 22, 0xFF8F8A80)
+
+    plabel = "暂停"
+    if g["paused"] != 0:
+        plabel = "继续"
+    wem.round_rect(820, 96, 168, 76, 26, 0xFF15171D)
+    text_center(904, 116, plabel, 22, 0xFFF3EFE4)
+
+    # 棋盘
+    wem.round_rect(BX - 12, BY - 12, COLS * CELL + 24, ROWS * CELL + 24, 20, 0xFF15171D)
+    for i in range(1, COLS):
+        wem.line(BX + i * CELL, BY, BX + i * CELL, BY + ROWS * CELL, 1, 0xFF1D2027)
+    for i in range(1, ROWS):
+        wem.line(BX, BY + i * CELL, BX + COLS * CELL, BY + i * CELL, 1, 0xFF1D2027)
+
+    # 食物
+    f = g["food"]
+    fx = BX + (f % COLS) * CELL + CELL // 2
+    fy = BY + (f // COLS) * CELL + CELL // 2
+    wem.circle(fx, fy, CELL // 2 - 9, 0xFFE1552A)
+    wem.circle(fx - 6, fy - 6, 5, 0xFFFF8A66)
+
+    # 蛇
+    sn = g["snake"]
+    n = len(sn)
+    for i in range(n):
+        c = sn[i]
+        px = BX + (c % COLS) * CELL
+        py = BY + (c // COLS) * CELL
+        col = 0xFF2A8C80
+        if i == 0:
+            col = 0xFF3FB6A8
+        wem.round_rect(px + 4, py + 4, CELL - 8, CELL - 8, 12, col)
+
+    # 蛇眼（跟着方向走）
+    h = sn[0]
+    hx = BX + (h % COLS) * CELL + CELL // 2
+    hy = BY + (h // COLS) * CELL + CELL // 2
+    d = g["dir"]
+    ex = DX[d] * 11
+    ey = DY[d] * 11
+    sx = -DY[d] * 11
+    sy = DX[d] * 11
+    wem.circle(hx + ex + sx, hy + ey + sy, 5, 0xFF0B0C10)
+    wem.circle(hx + ex - sx, hy + ey - sy, 5, 0xFF0B0C10)
+
+    wem.text(92, 1204, "滑动棋盘 · 点方向键 · 音量键转向", 16, 0xFF625E58)
+
+    pad_button(PADX + BS + 20, PADY, "上")
+    pad_button(PADX, PADY + BS + 20, "左")
+    pad_button(PADX + 2 * (BS + 20), PADY + BS + 20, "右")
+    pad_button(PADX + BS + 20, PADY + 2 * (BS + 20), "下")
+
+    wem.text(72, 2036, "wemAOS · 贪吃蛇", 16, 0xFF625E58)
+    text_right(1008, 2036, sys.clock_sec(), 16, 0xFF625E58)
+
+    if g["over"] == 1:
+        wem.round_rect(BX, BY + 300, COLS * CELL, 300, 24, 0xFF15171D)
+        msg = "游戏结束"
+        if g["won"] == 1:
+            msg = "通关！"
+        text_center(540, BY + 356, msg, 40, 0xFFF3EFE4)
+        text_center(540, BY + 440, "得分 " + str(g["score"]) + " · 点任意处重来", 20, 0xFF8F8A80)
+    elif g["paused"] != 0:
+        wem.round_rect(BX, BY + 300, COLS * CELL, 300, 24, 0xFF15171D)
+        msg = "已暂停"
+        if g["paused"] == 2:
+            msg = "点击开始"
+        text_center(540, BY + 356, msg, 40, 0xFFF3EFE4)
+        text_center(540, BY + 440, "点屏幕任意处或右上角继续", 20, 0xFF8F8A80)
+
+def on_start():
+    g["seed"] = (sys.now_ms() % 2147483646) + 1
+    g["best"] = load_best()
+    new_game()
+    wem.log("snake started best=" + str(g["best"]))
+
+def on_frame(t):
+    if g["last"] < 0:
+        g["last"] = t
+    if g["over"] == 0 and g["paused"] == 0:
+        if t - g["last"] > 1000:
+            # 掉帧太多（比如刚从后台回来）就重新对齐时间，不追帧
+            g["last"] = t
+        else:
+            while t - g["last"] >= g["step"] and g["over"] == 0:
+                g["last"] += g["step"]
+                step_move()
+    draw()
+
+def on_down(x, y):
+    if g["over"] == 1:
+        new_game()
+        return
+    if in_rect(x, y, 820, 96, 168, 76):
+        if g["paused"] == 0:
+            g["paused"] = 1
+        else:
+            g["paused"] = 0
+        return
+    if in_rect(x, y, PADX + BS + 20, PADY, BS, BS):
+        g["paused"] = 0
+        set_dir(0)
+        return
+    if in_rect(x, y, PADX, PADY + BS + 20, BS, BS):
+        g["paused"] = 0
+        set_dir(3)
+        return
+    if in_rect(x, y, PADX + 2 * (BS + 20), PADY + BS + 20, BS, BS):
+        g["paused"] = 0
+        set_dir(1)
+        return
+    if in_rect(x, y, PADX + BS + 20, PADY + 2 * (BS + 20), BS, BS):
+        g["paused"] = 0
+        set_dir(2)
+        return
+    if g["paused"] == 2:
+        g["paused"] = 0
+        return
+    g["sx"] = x
+    g["sy"] = y
+    g["sw"] = 1
+
+def on_up(x, y):
+    if g["sw"] == 0:
+        return
+    g["sw"] = 0
+    dx = x - g["sx"]
+    dy = y - g["sy"]
+    if abs(dx) < 40 and abs(dy) < 40:
+        return
+    if abs(dx) > abs(dy):
+        if dx > 0:
+            set_dir(1)
+        else:
+            set_dir(3)
+    else:
+        if dy > 0:
+            set_dir(2)
+        else:
+            set_dir(0)
+
+def on_key(code):
+    if g["over"] == 1:
+        return
+    # 音量+ 顺时针转，音量- 逆时针转：两个键就能玩
+    if code == 114:
+        set_dir((g["dir"] + 1) % 4)
+    elif code == 115:
+        set_dir((g["dir"] + 3) % 4)
