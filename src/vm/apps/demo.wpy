@@ -1,0 +1,14 @@
+# name:VM 演示
+# wemVM 自带示例应用：最小的 on_frame 循环 + 计数器。
+# 复制这个文件改名字就能开始写自己的应用（文件名即应用 id）。
+
+st = {"n": 0}
+
+def on_frame(t):
+    st["n"] += 1
+    wem.clear(0xFF0B0C10)
+    wem.text(72, 130, "wemVM 演示", 32, 0xFFF3EFE4)
+    wem.text(72, 220, "这个应用在 macOS / Windows 上跑", 16, 0xFF3FB6A8)
+    wem.text(72, 300, "帧数 " + str(st["n"]), 16, 0xFF8F8A80)
+    wem.round_rect(72, 380, 936, 120, 24, 0xFF1C1E26)
+    wem.text(100, 420, "目录里的 .wpy 会被自动加载", 20, 0xFFD9A441)
