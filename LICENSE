@@ -1,0 +1,34 @@
+MIT License
+
+Copyright (c) [2026] [Li Shuowen-LaswI Studio2013]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+本许可仅适用于本项目自研部分（源码、文档、刷机脚本、示例应用）。
+
+仓库中包含的第三方成分各自适用其原始许可，不受本 MIT 许可覆盖，
+详见 NOTICE.md：
+
+- src/p0/artifacts/Image.gz-dtb          Linux 内核，GPL-2.0（未修改）
+- src/p2/font/fonts/NotoSansCJKsc-*     Noto Sans CJK，SIL OFL 1.1
+- src/p2/font/build/font.bin            由上述 Noto 字体栅格化生成的位图
+- src/p3/tools/pinyin_dict_notone.js    sxei/pinyinjs，MIT
+- src/p3/art/src/*.png                  AI 生成素材，权利状态见 NOTICE.md 第三节
