@@ -1,37 +1,91 @@
 #!/sbin/sh
 # =============================================================================
-# wemAOS P3.14 — recovery 刷机脚本（TWRP / OrangeFox / SHRP / 其它兼容 recovery）
+#  wemAOS P3.14 - recovery installer (TWRP / OrangeFox R11+R12 / SHRP)
 #
-# 调用约定（recovery 传入）：update-binary <interface_version> <output_fd> <zip_path>
+#  Invocation: update-binary <api_version> <outfd> <zip_path>
 #
-# 做的事：
-#   1. 校验设备与镜像（boot.img 的 ANDROID! magic、分区容量）
-#   2. 把原 boot / logo 分区备份到内部存储
-#   3. 刷入 boot.img（必刷）与 logo.img（存在才刷）
-#   4. 回读校验
+#  UI protocol (OrangeFox R12 and TWRP read this pipe; stderr is NOT shown):
+#    ui_print -> write "ui_print <text>" line then "ui_print" line to <outfd>
+#    progress -> write "progress <0..1> 0" to <outfd>
 #
-# 任何一步失败立即中止，绝不留下写了一半的分区。
+#  Steps:
+#    1. extract boot.img / logo.img from the zip (tries several unpackers)
+#    2. verify ANDROID! magic and partition capacity
+#    3. try to back up old boot/logo to writable storage (skipped if encrypted)
+#    4. write boot (always) and logo (if present and fits)
+#    5. read-back verify
+#  Any failure aborts immediately, never leaves a half-written partition.
 # =============================================================================
 
 OUTFD=$2
 ZIP=$3
 
-ui_print() { echo -e "ui_print $1" >&2; echo -e "ui_print" >&2; }
-progress() { echo "progress $1 $2" >&2; }
-abort() { ui_print " "; ui_print "!!! $1"; ui_print "安装已中止，分区未被改动。"; exit 1; }
+ui_print() {
+  if [ -n "$OUTFD" ]; then
+    echo "ui_print $1" >&$OUTFD 2>/dev/null || echo "ui_print $1" >&2
+    echo "ui_print" >&$OUTFD 2>/dev/null || echo "ui_print" >&2
+  else
+    echo "ui_print $1" >&2
+    echo "ui_print" >&2
+  fi
+}
 
-# ---------------------------------------------------------------- 临时目录
+progress() {
+  if [ -n "$OUTFD" ]; then
+    echo "progress $1 $2" >&$OUTFD 2>/dev/null || true
+  fi
+}
+
+abort() {
+  ui_print " "
+  ui_print "!!! $1"
+  ui_print "安装已中止，分区未被改动。"
+  exit 1
+}
+
+# ---------------------------------------------------------------- temp dir
 TMP=/tmp/wemAOS-install
 rm -rf "$TMP"
-mkdir -p "$TMP" || abort "无法创建临时目录"
+mkdir -p "$TMP" || abort "无法创建临时目录 $TMP"
 
-# ---------------------------------------------------------------- 备份目录
+# ---------------------------------------------------------------- unpackers
+# Different recoveries ship different unzip tools:
+#   - OrangeFox R12: /system/bin/unzip is actually ziptool
+#     (usage: unzip [-d DIR] [-lnopqv] ZIP [FILE...])
+#   - older TWRP: busybox unzip / Info-ZIP unzip / toybox unzip
+# Try each and only accept when the file really lands in $TMP.
+extract_entry() {
+  ent=$1
+
+  rm -f "$TMP/$ent"
+  busybox unzip -q -d "$TMP" "$ZIP" "$ent" </dev/null >/dev/null 2>&1
+  [ -s "$TMP/$ent" ] && return 0
+
+  rm -f "$TMP/$ent"
+  unzip -q -d "$TMP" "$ZIP" "$ent" </dev/null >/dev/null 2>&1
+  [ -s "$TMP/$ent" ] && return 0
+
+  rm -f "$TMP/$ent"
+  ( cd "$TMP" && unzip -q "$ZIP" "$ent" </dev/null >/dev/null 2>&1 )
+  [ -s "$TMP/$ent" ] && return 0
+
+  rm -f "$TMP/$ent"
+  toybox unzip -q -d "$TMP" "$ZIP" "$ent" </dev/null >/dev/null 2>&1
+  [ -s "$TMP/$ent" ] && return 0
+
+  return 1
+}
+
+# ---------------------------------------------------------------- backup dir
 BACKUP=""
 for d in /external_sd /sdcard /data/media/0 /storage/emulated/0; do
-  if [ -d "$d" ] && [ -w "$d" ]; then BACKUP="$d/wemAOS-backup"; break; fi
+  if [ -d "$d" ] && [ -w "$d" ]; then
+    BACKUP="$d/wemAOS-backup"
+    break
+  fi
 done
 
-# ---------------------------------------------------------------- 头部
+# ---------------------------------------------------------------- header
 ui_print "=============================================="
 ui_print "  wemAOS P3.14  (闻瓷系统)"
 ui_print "  Xiaomi Mi MIX 2S / polaris"
@@ -39,24 +93,18 @@ ui_print "=============================================="
 ui_print " "
 progress 0.02 0
 
-# ---------------------------------------------------------------- 解包
+# ---------------------------------------------------------------- extract
 ui_print ">> 解包镜像..."
-for f in boot.img logo.img; do
-  if unzip -l "$ZIP" "$f" >/dev/null 2>&1; then
-    unzip -o -q "$ZIP" "$f" -d "$TMP" || abort "解包 $f 失败"
-  fi
-done
+extract_entry boot.img || abort "解包 boot.img 失败（recovery 没有可用的解压工具）"
+extract_entry logo.img || true
 
-[ -f "$TMP/boot.img" ] || abort "包内缺少 boot.img"
+[ -s "$TMP/boot.img" ] || abort "包内缺少 boot.img"
 
-# ---------------------------------------------------------------- 校验 boot.img
-ui_print ">> 校验 boot.img..."
-MAGIC=$(dd if="$TMP/boot.img" bs=1 count=8 2>/dev/null | tr -d '\0')
-[ "$MAGIC" = "ANDROID!" ] || abort "boot.img 不是合法的 Android boot 镜像（magic=$MAGIC）"
-BOOT_SIZE=$(wc -c < "$TMP/boot.img" | tr -d ' ')
-ui_print "   boot.img  $BOOT_SIZE 字节  magic=ANDROID!"
+# ---------------------------------------------------------------- helpers
+size_of() {
+  wc -c < "$1" 2>/dev/null | tr -dc '0-9'
+}
 
-# ---------------------------------------------------------------- 定位分区
 find_part() {
   name=$1
   for p in \
@@ -74,85 +122,116 @@ find_part() {
 
 part_size() {
   s=$(blockdev --getsize64 "$1" 2>/dev/null)
-  [ -n "$s" ] && { echo "$s"; return 0; }
-  dev=$(readlink -f "$1" 2>/dev/null)
-  [ -n "$dev" ] && [ -f "/sys/class/block/$(basename "$dev")/size" ] && {
-    echo $(( $(cat "/sys/class/block/$(basename "$dev")/size") * 512 )); return 0; }
-  echo 0
+  case "$s" in ''|*[!0-9]*) s="" ;; esac
+  if [ -z "$s" ]; then
+    sz=$(blockdev --getsz "$1" 2>/dev/null)
+    case "$sz" in ''|*[!0-9]*) ;; *) s=$((sz * 512)) ;; esac
+  fi
+  if [ -z "$s" ]; then
+    dev=$(readlink -f "$1" 2>/dev/null)
+    bn=${dev##*/}
+    if [ -n "$bn" ] && [ -r "/sys/class/block/$bn/size" ]; then
+      s=$(( $(cat "/sys/class/block/$bn/size" 2>/dev/null) * 512 ))
+    fi
+  fi
+  case "$s" in ''|*[!0-9]*) s=0 ;; esac
+  echo "$s"
 }
+# ---------------------------------------------------------------- verify boot
+ui_print ">> Checking boot.img..."
+MAGIC=$(dd if="$TMP/boot.img" bs=8 count=1 2>/dev/null)
+[ "$MAGIC" = "ANDROID!" ] || abort "boot.img is not a valid Android boot image (magic=$MAGIC)"
+BOOT_SIZE=$(size_of "$TMP/boot.img")
+ui_print "   boot.img $BOOT_SIZE bytes, magic=ANDROID!"
 
-BOOT_PART=$(find_part boot) || abort "找不到 boot 分区（本包仅支持 Xiaomi Mi MIX 2S / polaris）"
-ui_print "   boot 分区 = $BOOT_PART"
+# ---------------------------------------------------------------- partitions
+BOOT_PART=$(find_part boot) || abort "boot partition not found (for Xiaomi Mi MIX 2S / polaris only)"
+ui_print "   boot partition = $BOOT_PART"
 
 BOOT_PART_SIZE=$(part_size "$BOOT_PART")
 if [ "$BOOT_PART_SIZE" -gt 0 ] && [ "$BOOT_SIZE" -gt "$BOOT_PART_SIZE" ]; then
-  abort "boot.img ($BOOT_SIZE) 大于 boot 分区 ($BOOT_PART_SIZE)"
+  abort "boot.img ($BOOT_SIZE) larger than boot partition ($BOOT_PART_SIZE)"
 fi
 
 LOGO_PART=""
-if [ -f "$TMP/logo.img" ]; then
-  LOGO_PART=$(find_part logo) || { ui_print "   ! 未找到 logo 分区，跳过第一屏"; LOGO_PART=""; }
+if [ -s "$TMP/logo.img" ]; then
+  LOGO_PART=$(find_part logo) || {
+    ui_print "   ! logo partition not found, skipping splash"
+    LOGO_PART=""
+  }
   if [ -n "$LOGO_PART" ]; then
-    LOGO_SIZE=$(wc -c < "$TMP/logo.img" | tr -d ' ')
+    LOGO_SIZE=$(size_of "$TMP/logo.img")
     LOGO_PART_SIZE=$(part_size "$LOGO_PART")
-    ui_print "   logo 分区 = $LOGO_PART"
-    if [ "$LOGO_PART_SIZE" -gt 0 ] && [ "$LOGO_SIZE" -ne "$LOGO_PART_SIZE" ]; then
-      abort "logo.img ($LOGO_SIZE) 与 logo 分区大小 ($LOGO_PART_SIZE) 不一致 —— 刷入会导致第一屏损坏"
+    ui_print "   logo partition = $LOGO_PART"
+    if [ "$LOGO_PART_SIZE" -gt 0 ] && [ "$LOGO_SIZE" -gt "$LOGO_PART_SIZE" ]; then
+      abort "logo.img ($LOGO_SIZE) larger than logo partition ($LOGO_PART_SIZE)"
+    fi
+    if [ "$LOGO_PART_SIZE" -gt 0 ] && [ "$LOGO_SIZE" -lt "$LOGO_PART_SIZE" ]; then
+      ui_print "   ! logo.img smaller than partition, writing as-is"
     fi
   fi
 fi
 progress 0.15 0
 
-# ---------------------------------------------------------------- 备份
+# ---------------------------------------------------------------- backup
 if [ -n "$BACKUP" ]; then
-  ui_print ">> 备份原分区到 $BACKUP"
+  ui_print ">> Backing up old partitions to $BACKUP"
   mkdir -p "$BACKUP" 2>/dev/null
   STAMP=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo backup)
-  dd if="$BOOT_PART" of="$BACKUP/boot-$STAMP.img" 2>/dev/null \
-    && ui_print "   boot 已备份" || ui_print "   ! boot 备份失败（继续）"
+  if dd if="$BOOT_PART" of="$BACKUP/boot-$STAMP.img" 2>/dev/null; then
+    ui_print "   boot backed up"
+  else
+    ui_print "   ! boot backup failed (continuing)"
+  fi
   if [ -n "$LOGO_PART" ]; then
-    dd if="$LOGO_PART" of="$BACKUP/logo-$STAMP.img" 2>/dev/null \
-      && ui_print "   logo 已备份" || ui_print "   ! logo 备份失败（继续）"
+    if dd if="$LOGO_PART" of="$BACKUP/logo-$STAMP.img" 2>/dev/null; then
+      ui_print "   logo backed up"
+    else
+      ui_print "   ! logo backup failed (continuing)"
+    fi
   fi
 else
-  ui_print "   ! 没有可写的存储位置，跳过备份"
-  ui_print "   ! 强烈建议先手动备份 boot 分区"
+  ui_print "   ! storage not writable (encrypted or not mounted), skipping backup"
+  ui_print "   ! continuing anyway; use fastboot to back up manually if needed"
 fi
 progress 0.35 0
 
-# ---------------------------------------------------------------- 刷 boot
-ui_print ">> 刷入 boot..."
-dd if="$TMP/boot.img" of="$BOOT_PART" 2>/dev/null || abort "写入 boot 失败"
+# ---------------------------------------------------------------- flash boot
+ui_print ">> Writing boot..."
+dd if="$TMP/boot.img" of="$BOOT_PART" 2>/dev/null || abort "failed to write boot"
 sync
 progress 0.65 0
 
-# ---------------------------------------------------------------- 刷 logo
+# ---------------------------------------------------------------- flash logo
 if [ -n "$LOGO_PART" ]; then
-  ui_print ">> 刷入 logo（第一屏）..."
-  dd if="$TMP/logo.img" of="$LOGO_PART" 2>/dev/null || abort "写入 logo 失败"
+  ui_print ">> Writing logo (splash)..."
+  dd if="$TMP/logo.img" of="$LOGO_PART" 2>/dev/null || abort "failed to write logo"
   sync
 else
-  ui_print ">> 跳过 logo"
+  ui_print ">> Skipping logo"
 fi
 progress 0.85 0
 
-# ---------------------------------------------------------------- 回读校验
-ui_print ">> 回读校验..."
-BOOT_HEAD=$(dd if="$BOOT_PART" bs=1 count=8 2>/dev/null | tr -d '\0')
-[ "$BOOT_HEAD" = "ANDROID!" ] || abort "回读校验失败：boot 分区内容异常，请用备份恢复"
-ui_print "   boot 回读 OK"
+# ---------------------------------------------------------------- verify
+ui_print ">> Reading back boot partition..."
+BOOT_HEAD=$(dd if="$BOOT_PART" bs=8 count=1 2>/dev/null)
+[ "$BOOT_HEAD" = "ANDROID!" ] || abort "read-back verify failed; restore from backup"
+ui_print "   boot read-back OK"
 progress 1.0 0
 
-# ---------------------------------------------------------------- 收尾
+# ---------------------------------------------------------------- done
 rm -rf "$TMP"
 ui_print " "
 ui_print "=============================================="
-ui_print "  wemAOS P3.14 安装完成"
-ui_print "  "
-ui_print "  首次开机较慢（约 10~20 秒），属正常。"
-ui_print "  开机后：插入 U盘 -> 设置 -> U盘安装应用 -> 扫描安装"
-ui_print "  "
-ui_print "  若无法启动：关机后按住 音量+ + 电源键 进 recovery，"
-ui_print "  用 $BACKUP 里的备份恢复。"
+ui_print "  wemAOS P3.14 installed"
+ui_print "  First boot is slow (10-20s), normal."
+ui_print "  After boot: plug USB -> Settings -> Install apps from USB"
+ui_print " "
+if [ -n "$BACKUP" ]; then
+  ui_print "  If it does not boot: hold Vol+ + Power to enter recovery,"
+  ui_print "  restore from $BACKUP"
+else
+  ui_print "  If it does not boot: fastboot flash boot the stock boot.img"
+fi
 ui_print "=============================================="
 exit 0
