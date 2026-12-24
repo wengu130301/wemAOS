@@ -1,0 +1,119 @@
+# 闻瓷 · wemAOS P3.14 诊断（崩溃恢复验收 / 系统自检）
+
+COL_BG = 0xFF0B0C10
+COL_CARD = 0xFF15171D
+COL_BTN = 0xFF232730
+COL_TEXT = 0xFFF3EFE4
+COL_DIM = 0xFF8F8A80
+COL_DIM2 = 0xFF625E58
+COL_ACC = 0xFFE1552A
+COL_TEAL = 0xFF3FB6A8
+COL_RED = 0xFF7A2E22
+COL_BLUE = 0xFF24303A
+
+st = {"boom": 0, "tap": 0, "now": 0}
+
+def on_start():
+    wem.log("diag started")
+    sys.toast("诊断应用已就绪")
+
+def on_frame(t):
+    st["now"] = t
+    info = sys.storage()
+    apps = sys.list_apps()
+    b = sys.battery()
+    chg = sys.charging()
+
+    wem.clear(COL_BG)
+    wem.glow(920, 160, 560, 0x1C3FB6A8, 0.5)
+    wem.glow(120, 1900, 520, 0x1CE1552A, 0.5)
+
+    wem.text(72, 130, "诊断", 32, COL_TEXT)
+    draw_badge("diag", "诊", 884, 116, 88)
+    wem.text(72, 186, "系统自检 · 崩溃恢复验收", 16, COL_DIM)
+
+    # 运行状态卡片
+    wem.round_rect(56, 260, 968, 528, 44, COL_CARD)
+    wem.text(96, 300, "运行状态", 32, COL_TEXT)
+    y = 374
+    if info["persist"]:
+        pline = "存储：持久化已就绪 · 文件 " + str(info["files"]) + " 个"
+        pc = COL_TEAL
+    else:
+        pline = "存储：内存临时模式 · 重启后丢失"
+        pc = COL_ACC
+    wem.text(96, y, fit(pline, 880, 16), 16, pc)
+    y += 54
+    if b < 0:
+        bline = "电量：未读到（sysfs 无电量节点）"
+    elif chg:
+        bline = "电量：" + str(b) + "% · 充电中"
+    else:
+        bline = "电量：" + str(b) + "%"
+
+    wem.text(96, y, bline, 16, COL_TEXT)
+    y += 54
+    wem.text(96, y, "已安装应用：" + str(len(apps)) + " 个（含用户应用）", 16, COL_TEXT)
+    y += 54
+    wem.text(96, y, "时间：" + sys.date() + " " + sys.clock_sec(), 16, COL_TEXT)
+    y += 54
+    # 网络 / 对时状态行（P3.11 隐藏，P3.14 恢复）
+    n = sys.net_status()
+    if dget(n, "net_ok", 0) == 1:
+        nline = "网络：已联网 · " + dget(n, "iface", "") + " " + dget(n, "ip", "")
+        nc = COL_TEAL
+    else:
+        nline = "网络：未联网 · " + dget(n, "err", "无错误")
+        nc = COL_ACC
+    wem.text(96, y, fit(nline, 880, 16), 16, nc)
+    y += 54
+    if dget(n, "ntp_ok", 0) == 1:
+        tline = "对时：已同步 · " + dget(n, "server", "")
+        tc = COL_TEAL
+    else:
+        tline = "对时：未同步"
+        tc = COL_DIM
+    wem.text(96, y, fit(tline, 880, 16), 16, tc)
+    y += 54
+    wem.text(96, y, "系统：wemAOS P3.14 · 单进程多应用独立虚拟机", 16, COL_DIM2)
+
+    # 测试按钮
+    wem.round_rect(100, 860, 880, 140, 50, COL_RED)
+    text_center(540, 912, "触发事件错误（除零）", 32, 0xFFFFFFFF)
+    text_center(540, 1026, "在触摸回调 on_down 中除以 0", 16, COL_DIM2)
+
+    wem.round_rect(100, 1080, 880, 140, 50, COL_BLUE)
+    text_center(540, 1132, "触发帧错误（on_frame）", 32, 0xFFC9C2B6)
+    text_center(540, 1246, "在下一帧渲染回调中除以 0", 16, COL_DIM2)
+
+    wem.round_rect(100, 1300, 880, 120, 50, COL_BTN)
+    text_center(540, 1342, "显示一条系统提示", 32, COL_TEXT)
+
+    wem.line(100, 1480, 980, 1480, 1.5, 0x22FFFFFF)
+    wem.text(100, 1510, "预期结果：屏幕显示「应用出错」卡片约 2.6 秒后", 16, COL_DIM)
+    wem.text(100, 1556, "自动退回启动器，系统继续可用；", 16, COL_DIM)
+    wem.text(100, 1602, "日志写入 logdump 分区与数据区 wem.log。", 16, COL_DIM)
+    wem.text(100, 1668, "点按次数：" + str(st["tap"]), 16, COL_DIM2)
+
+    wem.text(72, 2036, "wemAOS · 诊断", 16, COL_DIM2)
+    text_right(1008, 2036, sys.clock(), 16, COL_DIM2)
+
+    if st["boom"] == 1:
+        st["boom"] = 0
+        # 故意在帧回调里除零：验证渲染回调崩溃也能收回启动器
+        x = 1 / 0
+        wem.text(100, 1750, str(x), 16, COL_DIM)
+
+def on_down(x, y):
+    st["tap"] += 1
+    if in_rect(x, y, 100, 860, 880, 140):
+        # 故意在事件回调里除零：验证事件回调崩溃恢复到启动器
+        x = 1 / 0
+        wem.text(100, 1750, str(x), 16, COL_DIM)
+        return
+    if in_rect(x, y, 100, 1080, 880, 140):
+        st["boom"] = 1
+        sys.toast("下一帧触发错误…")
+        return
+    if in_rect(x, y, 100, 1300, 880, 120):
+        sys.toast("这是一条系统提示 · 1.6 秒后消失")

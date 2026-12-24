@@ -1,0 +1,56 @@
+# name:你好
+# 示例用户应用：首次开机会被写入数据区的 u.hello.wpy（独立虚拟机 + 独立数据目录 d.hello.*）
+# 用户应用是单文件脚本，不依赖系统公共库，自带几个小工具函数。
+st = {"n": 0, "taps": 0}
+
+def in_rect(x, y, rx, ry, rw, rh):
+    if x < rx or x > rx + rw:
+        return False
+    if y < ry or y > ry + rh:
+        return False
+    return True
+
+def text_center(cx, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(cx - w // 2, y, s, size, color)
+    return w
+
+def text_right(xr, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(xr - w, y, s, size, color)
+    return w
+
+def on_start():
+    wem.log("hello user app started")
+
+def on_frame(t):
+    st["n"] += 1
+    wem.clear(0xFF0B0C10)
+    wem.glow(880, 260, 600, 0x263FB6A8, 0.5)
+    wem.glow(160, 1870, 540, 0x22E1552A, 0.5)
+
+    wem.round_rect(60, 260, 960, 620, 48, 0xFF15171D)
+    wem.round_rect(120, 320, 160, 160, 48, 0xFFCFC5AE)
+    wem.round_rect(123, 323, 154, 154, 45, 0xFFF3EDDF)
+    if not wem.icon("hello", 127, 327, 146, 0xFF1B1814, 1.0):
+        text_center(200, 364, "你", 32, 0xFF1B1814)
+    wem.text(320, 340, "你好", 32, 0xFFF3EFE4)
+    wem.text(320, 400, "用户应用 · 安装在数据区", 16, 0xFF3FB6A8)
+    wem.text(120, 540, "这是一个放在 wemfs 数据区的用户应用：", 16, 0xFF8F8A80)
+    wem.text(120, 590, "u.hello.wpy，与系统应用隔离，有独立虚拟机与数据目录。", 16, 0xFF8F8A80)
+    wem.text(120, 640, "回到启动器长按图标可以卸载它。", 16, 0xFF8F8A80)
+    wem.text(120, 740, "首次开机会自动写入；卸载后重启不会恢复。", 16, 0xFF625E58)
+
+    wem.round_rect(60, 940, 960, 320, 48, 0xFF15171D)
+    wem.text(120, 990, "运行状态", 32, 0xFFF3EFE4)
+    wem.text(120, 1076, "已渲染帧数：" + str(st["n"]), 16, 0xFF8F8A80)
+    wem.text(120, 1126, "点按次数：" + str(st["taps"]), 16, 0xFF8F8A80)
+    wem.text(120, 1176, "数据目录：d.hello.*（卸载时一并清除）", 16, 0xFF625E58)
+
+    wem.text(72, 2036, "wemAOS · 用户应用", 16, 0xFF625E58)
+    text_right(1008, 2036, sys.clock_sec(), 16, 0xFF625E58)
+
+def on_down(x, y):
+    if in_rect(x, y, 60, 940, 960, 320):
+        st["taps"] += 1
+        sys.toast("用户应用收到点按 " + str(st["taps"]))

@@ -1,0 +1,542 @@
+# 闻瓷 · wemAOS P3.14 浏览器（真实 HTTP/HTTPS 抓取 + 纯文本阅读）
+# 依赖 Wemthon 内置 + sys.web_get / sys.net_status（C 侧 net_http_get + 最小 TLS1.3/1.2 + HTML 取文）
+
+COL_BG = 0xFF0B0C10
+COL_CARD = 0xFF15171D
+COL_CARD_HI = 0xFF1D2029
+COL_BTN = 0xFF232730
+COL_TEXT = 0xFFF3EFE4
+COL_DIM = 0xFF9A948A
+COL_DIM2 = 0xFF625E58
+COL_ACC = 0xFFD9A441
+COL_TEAL = 0xFF3FB6A8
+COL_RED = 0xFFE1552A
+
+ADDR_X = 56
+ADDR_Y = 212
+ADDR_W = 968
+ADDR_H = 92
+BTN_Y = 326
+BTN_H = 88
+BTN_W = 300
+CONTENT_Y = 448
+CONTENT_BOTTOM = 1976
+TEXT_Y = 566
+LINE_H = 36
+LINK_H = 96
+LINK_STRIDE = 110
+TEXT_SIZE = 16
+
+SITES = [
+    {"name": "百度", "host": "www.baidu.com", "url": "https://www.baidu.com/"},
+    {"name": "腾讯网", "host": "www.qq.com", "url": "https://www.qq.com/"},
+    {"name": "新浪", "host": "www.sina.com.cn", "url": "https://www.sina.com.cn/"},
+    {"name": "网易", "host": "www.163.com", "url": "https://www.163.com/"},
+    {"name": "人民网", "host": "www.people.com.cn", "url": "https://www.people.com.cn/"},
+    {"name": "凤凰网", "host": "www.ifeng.com", "url": "https://www.ifeng.com/"},
+    {"name": "搜狐", "host": "www.sohu.com", "url": "https://www.sohu.com/"},
+    {"name": "中国日报", "host": "www.chinadaily.com.cn", "url": "https://www.chinadaily.com.cn/"},
+]
+
+st = {
+    "now": 0,
+    # mode: home / loading / page / error；pending 为下一帧要抓取的地址
+    "mode": "home",
+    "url": "",
+    "pending": "",
+    "err": "",
+    "status": 0,
+    "title": "",
+    "lines": [],
+    "links": [],
+    "scroll": 0,
+    "maxscroll": 0,
+    "dragging": 0,
+    "down_y": 0,
+    "down_scroll": 0,
+    "down_x": 0,
+    "down_in_content": 0,
+    "history": [],
+    "hit_url": "",
+    "frame": 0,
+    # wait: 加载前先画 2 帧 loading，让“正在加载”可见
+    "wait": 0,
+    # 链接区布局（compute_layout 写入；必须预初始化，否则首帧 KeyError）
+    "links_head_y": 0,
+    "links_top": 0,
+    # 网络与时间状态卡（P3.11 隐藏，P3.14 恢复）：首页每秒刷新一次
+    "net": {},
+    "net_t": 0,
+}
+
+def clamp(v, lo, hi):
+    if v < lo:
+        return lo
+    if v > hi:
+        return hi
+    return v
+
+def strip_edges(s):
+    while len(s) > 0 and substr(s, 0, 1) == " ":
+        s = substr(s, 1, len(s) - 1)
+    while len(s) > 0 and substr(s, len(s) - 1, 1) == " ":
+        s = substr(s, 0, len(s) - 1)
+    return s
+
+def wrap_text(s, maxw, size):
+    lines = []
+    paras = split(s, "\n")
+    for p in paras:
+        if len(p) == 0:
+            lines.append("")
+            continue
+        rem = p
+        while len(rem) > 0:
+            take = fit(rem, maxw, size)
+            k = len(take)
+            if k == 0:
+                k = 1
+                take = substr(rem, 0, 1)
+            rem = substr(rem, k, len(rem) - k)
+            clean = strip_edges(take)
+            if len(clean) > 0:
+                lines.append(clean)
+            if len(lines) > 700:
+                return lines
+    # 压缩连续空行
+    out = []
+    blank = 0
+    for ln in lines:
+        if len(ln) == 0:
+            blank += 1
+            if blank <= 1 and len(out) > 0:
+                out.append("")
+        else:
+            blank = 0
+            out.append(ln)
+    while len(out) > 0 and out[len(out) - 1] == "":
+        out.pop()
+    return out
+
+def compute_layout():
+    n = len(st["lines"])
+    nl = len(st["links"])
+    links_head_y = TEXT_Y + n * LINE_H + 34
+    if nl > 0:
+        st["links_head_y"] = links_head_y
+        st["links_top"] = links_head_y + 44
+        bottom = st["links_top"] + nl * LINK_STRIDE + 40
+    else:
+        st["links_head_y"] = 0
+        st["links_top"] = 0
+        bottom = TEXT_Y + n * LINE_H + 30
+    maxs = bottom - CONTENT_BOTTOM
+    if maxs < 0:
+        maxs = 0
+    st["maxscroll"] = maxs
+    st["scroll"] = clamp(st["scroll"], 0, maxs)
+
+def normalize_url(text):
+    t = strip_edges(text)
+    if len(t) == 0:
+        return ""
+    low = t
+    # 简单判断是否已带协议
+    if len(t) >= 7 and substr(t, 0, 7) == "http://":
+        return t
+    if len(t) >= 8 and substr(t, 0, 8) == "https://":
+        return t
+    # 是否含点（域名）；不含点补 .com
+    has_dot = False
+    i = 0
+    while i < len(t):
+        if substr(t, i, 1) == ".":
+            has_dot = True
+        i += 1
+    if not has_dot:
+        t = t + ".com"
+    return "https://" + t
+
+def go(url, push):
+    if len(url) == 0:
+        return
+    cur = st["url"]
+    if push and st["mode"] == "page" and len(cur) > 0 and cur != url:
+        st["history"].append(cur)
+        if len(st["history"]) > 24:
+            st["history"].pop(0)
+    st["pending"] = url
+    st["mode"] = "loading"
+    st["err"] = ""
+    st["scroll"] = 0
+    st["hit_url"] = url
+    st["frame"] = st["frame"] + 1
+    st["wait"] = 2
+
+def go_back():
+    h = st["history"]
+    if len(h) == 0:
+        return
+    prev = h.pop()
+    st["pending"] = prev
+    st["mode"] = "loading"
+    st["err"] = ""
+    st["scroll"] = 0
+    st["wait"] = 2
+
+def go_home():
+    st["mode"] = "home"
+    st["pending"] = ""
+    st["err"] = ""
+    st["url"] = ""
+    st["title"] = ""
+    st["lines"] = []
+    st["links"] = []
+    st["scroll"] = 0
+    st["maxscroll"] = 0
+    st["history"] = []
+    st["wait"] = 0
+
+def finish_load(res):
+    st["pending"] = ""
+    st["wait"] = 0
+    if dget(res, "ok", 0) == 1:
+        st["mode"] = "page"
+        st["url"] = dget(res, "url", "")
+        st["hit_url"] = dget(res, "url", "")
+        st["title"] = dget(res, "title", "")
+        st["status"] = dget(res, "status", 0)
+        st["lines"] = wrap_text(dget(res, "text", ""), 948, TEXT_SIZE)
+        st["links"] = dget(res, "links", [])
+        st["scroll"] = 0
+        st["err"] = ""
+        compute_layout()
+        wem.log("browser " + str(dget(res, "status", 0)) + " " + dget(res, "url", "") + " lines=" + str(len(st["lines"])) + " links=" + str(len(st["links"])))
+    else:
+        st["mode"] = "error"
+        st["status"] = dget(res, "status", 0)
+        st["url"] = st["hit_url"]
+        st["err"] = dget(res, "err", "")
+        if len(st["err"]) == 0:
+            st["err"] = "无法连接"
+        st["title"] = ""
+        st["lines"] = []
+        st["links"] = []
+        st["scroll"] = 0
+        st["maxscroll"] = 0
+
+def on_start():
+    wem.log("browser started")
+
+def on_frame(t):
+    st["now"] = t
+    st["frame"] = st["frame"] + 1
+    if st["mode"] == "home" and t - st["net_t"] >= 1000:
+        st["net_t"] = t
+        st["net"] = sys.net_status()
+    if len(st["pending"]) > 0:
+        if st["wait"] > 0:
+            st["wait"] = st["wait"] - 1
+        else:
+            url = st["pending"]
+            res = sys.web_get(url)
+            finish_load(res)
+
+    wem.clear(COL_BG)
+    wem.glow(980, 120, 620, 0x22D9A441, 0.45)
+    wem.glow(100, 1900, 520, 0x1AE1552A, 0.45)
+
+    # ---- 顶栏
+    wem.text(64, 112, "浏览器", 32, COL_TEXT)
+    draw_badge("browser", "览", 884, 108, 88)
+    wem.text(64, 168, "HTTPS · TLS 1.3 / 1.2 · 自研协议栈", 16, COL_DIM2)
+
+    # ---- 地址栏
+    wem.round_rect(ADDR_X, ADDR_Y, ADDR_W, ADDR_H, 46, COL_CARD)
+    if st["mode"] == "home":
+        shown = "点此输入网址，例如 example.com"
+        wem.text(96, 248, fit(shown, 880, 16), 16, COL_DIM2)
+    elif st["mode"] == "loading":
+        shown = st["pending"]
+        wem.text(96, 248, fit(shown, 880, 16), 16, COL_ACC)
+    else:
+        shown = st["url"]
+        wem.text(96, 248, fit(shown, 880, 16), 16, COL_TEXT)
+    if len(st["pending"]) > 0 or st["mode"] == "loading":
+        ph = t * 0.004
+        px = 960 + int(20 * wem.sin(ph))
+        wem.circle(px, 258, 8, COL_ACC)
+    else:
+        wem.ring(968, 258, 20, 2.8, 0x66D9A441)
+        wem.line(959, 259, 975, 253, 3.0, 0x99D9A441)
+        wem.line(975, 253, 972, 268, 3.0, 0x99D9A441)
+
+    # ---- 按钮
+    draw_button(56, "返回", len(st["history"]) > 0 and st["mode"] != "loading")
+    draw_button(390, "刷新", st["mode"] == "page" or st["mode"] == "error")
+    draw_button(724, "首页", st["mode"] != "home")
+
+    # ---- 内容
+    if st["mode"] == "home":
+        draw_home(t)
+    elif st["mode"] == "loading":
+        draw_loading(t)
+    elif st["mode"] == "error":
+        draw_error()
+    else:
+        draw_page(t)
+
+def draw_button(x, label, enabled):
+    if enabled:
+        wem.round_rect(x, BTN_Y, BTN_W, BTN_H, 34, COL_BTN)
+        text_center(x + BTN_W // 2, BTN_Y + 26, label, 32, COL_TEXT)
+    else:
+        wem.round_rect(x, BTN_Y, BTN_W, BTN_H, 34, 0xFF15171C)
+        text_center(x + BTN_W // 2, BTN_Y + 26, label, 32, COL_DIM2)
+
+def draw_home(t):
+    wem.text(64, 466, "推荐站点", 32, COL_TEXT)
+    wem.text(64, 518, "轻点卡片打开 · 或点上方地址栏输入任意网址", 16, COL_DIM)
+    i = 0
+    while i < len(SITES):
+        s = SITES[i]
+        x = 56 + (i % 2) * 500
+        y = 576 + (i // 2) * 208
+        wem.round_rect(x, y, 468, 188, 38, COL_CARD)
+        wem.circle(x + 40, y + 48, 10, COL_ACC)
+        wem.text(x + 62, y + 28, s["name"], 32, COL_TEXT)
+        wem.text(x + 32, y + 100, fit(s["host"], 400, 16), 16, COL_DIM)
+        wem.text(x + 32, y + 138, "https", 16, COL_DIM2)
+        wem.ring(x + 468 - 46, y + 188 - 46, 16, 2.4, 0x55D9A441)
+        i += 1
+
+    # ---- 网络与时间状态卡（P3.11 隐藏，P3.14 恢复）
+    net = st["net"]
+    wem.round_rect(56, 1420, 968, 300, 44, COL_CARD)
+    wem.text(96, 1456, "网络与时间", 32, COL_TEXT)
+    if dget(net, "net_ok", 0) == 1:
+        l1 = "已联网 · " + dget(net, "iface", "?") + " · " + dget(net, "ip", "")
+        c1 = COL_TEAL
+    else:
+        l1 = "未联网 · 打开桌面「网络」应用可重连"
+        c1 = COL_RED
+    wem.text(96, 1516, fit(l1, 880, 16), 16, c1)
+    nerr = dget(net, "err", "")
+    if nerr == "":
+        nerr = "无错误"
+    wem.text(96, 1566, fit("错误：" + nerr, 880, 16), 16, COL_DIM2)
+    if dget(net, "ntp_ok", 0) == 1:
+        l3 = "对时：已同步 · " + dget(net, "server", "")
+        c3 = COL_TEAL
+    else:
+        l3 = "对时：未同步"
+        c3 = COL_DIM
+    wem.text(96, 1616, fit(l3, 880, 16), 16, c3)
+    wem.text(96, 1666, "当前时间：" + sys.date() + " " + sys.clock_sec(), 16, COL_DIM2)
+    wem.text(56, 1992, "上下拖动或音量键滚动 · 页面里的链接可点击跳转 · 左上角返回桌面", 16, COL_DIM2)
+
+def draw_loading(t):
+    cx = 540
+    cy = 820
+    wem.round_rect(120, 640, 840, 400, 44, COL_CARD)
+    ph = t * 0.005
+    wem.ring(cx, cy, 52, 5.0, 0x33FFFFFF)
+    # 旋转的小弧：用三个点模拟
+    a0 = ph
+    i = 0
+    while i < 3:
+        a = a0 + i * 2.094
+        px = cx + int(52 * wem.cos(a))
+        py = cy + int(52 * wem.sin(a))
+        wem.circle(px, py, 8, COL_ACC)
+        i += 1
+    text_center(cx, 908, "正在加载页面…", 32, COL_TEXT)
+    text_center(cx, 968, fit(st["pending"], 720, 16), 16, COL_DIM)
+
+def draw_error():
+    wem.round_rect(120, 700, 840, 560, 44, COL_CARD)
+    wem.ring(120 + 84, 700 + 84, 24, 3.0, 0x66E1552A)
+    wem.text(168, 756, "无法打开页面", 32, COL_RED)
+    wem.text(168, 826, fit(st["url"], 744, 16), 16, COL_DIM)
+    wem.text(168, 890, "原因", 16, COL_DIM2)
+    draw_wrap(st["err"], 168, 928, 744, 16, COL_TEXT, 4)
+    if st["status"] > 0:
+        wem.text(168, 1136, "HTTP 状态码：" + str(st["status"]), 16, COL_DIM)
+    wem.round_rect(168, 1180, 340, 100, 34, 0xFF8E3A2A)
+    text_center(168 + 170, 1212, "重试", 32, 0xFFFFFFFF)
+    wem.round_rect(572, 1180, 340, 100, 34, COL_BTN)
+    text_center(572 + 170, 1212, "回到首页", 32, COL_TEXT)
+
+def draw_page(t):
+    # 页名与来源
+    title = st["title"]
+    if len(title) == 0:
+        title = st["url"]
+    wem.text(64, 458, fit(title, 900, 32), 32, COL_TEXT)
+    wem.text(64, 512, fit(st["url"] + "  ·  HTTP " + str(st["status"]), 952, 16), 16, COL_DIM2)
+    wem.line(64, 548, 1016, 548, 1.5, 0x22FFFFFF)
+
+    sc = st["scroll"]
+    lines = st["lines"]
+    n = len(lines)
+    i = 0
+    while i < n:
+        y = TEXT_Y + i * LINE_H - sc
+        if y > CONTENT_BOTTOM - 20:
+            break
+        if y >= 556:
+            ln = lines[i]
+            if len(ln) > 0:
+                wem.text(64, y, ln, TEXT_SIZE, COL_TEXT)
+        i += 1
+
+    links = st["links"]
+    nl = len(links)
+    if nl > 0:
+        hy = st["links_head_y"] - sc
+        if hy > 550 and hy < CONTENT_BOTTOM - 20:
+            wem.text(64, hy, "本页链接（" + str(nl) + "）", 16, COL_ACC)
+        top = st["links_top"]
+        j = 0
+        while j < nl:
+            ly = top + j * LINK_STRIDE - sc
+            if ly > CONTENT_BOTTOM - 20:
+                break
+            if ly >= 556 and ly + LINK_H <= CONTENT_BOTTOM:
+                lk = links[j]
+                wem.round_rect(56, ly, 968, LINK_H, 30, COL_CARD)
+                wem.circle(88, ly + 48, 8, COL_ACC)
+                wem.text(112, ly + 16, fit(dget(lk, "t", ""), 860, 16), 16, COL_TEXT)
+                wem.text(112, ly + 52, fit(dget(lk, "u", ""), 860, 16), 16, COL_DIM2)
+            j += 1
+
+    if n == 0 and nl == 0:
+        text_center(540, 900, "此页面没有可读文本", 32, COL_DIM)
+    if len(st["lines"]) > 0 and st["lines"][0] == "" and n <= 1:
+        text_center(540, 900, "此页面没有可读文本", 32, COL_DIM)
+
+    # 滚动条
+    if st["maxscroll"] > 0:
+        track_y = 580
+        track_h = 1360
+        wem.round_rect(1044, track_y, 8, track_h, 4, 0x22FFFFFF)
+        th = track_h * CONTENT_BOTTOM // (CONTENT_BOTTOM + st["maxscroll"])
+        if th < 60:
+            th = 60
+        ty = track_y + (track_h - th) * sc // st["maxscroll"]
+        wem.round_rect(1044, ty, 8, th, 4, COL_ACC)
+        wem.text(56, 1992, "拖动滚动 · 点本页链接跳转 · 左上角返回桌面", 16, COL_DIM2)
+
+def on_down(x, y):
+    st["down_x"] = x
+    st["down_y"] = y
+    st["dragging"] = 0
+    st["down_scroll"] = st["scroll"]
+    if st["mode"] == "page" and y >= CONTENT_Y and y <= CONTENT_BOTTOM and x >= 40 and x <= 1040:
+        st["down_in_content"] = 1
+    else:
+        st["down_in_content"] = 0
+
+def on_move(x, y):
+    if st["mode"] != "page":
+        return
+    if st["down_in_content"] == 0:
+        return
+    dy = y - st["down_y"]
+    if st["dragging"] == 0:
+        if abs(dy) > 12:
+            st["dragging"] = 1
+        else:
+            return
+    st["scroll"] = clamp(st["down_scroll"] - dy, 0, st["maxscroll"])
+
+def on_up(x, y):
+    if st["dragging"] == 1:
+        st["dragging"] = 0
+        st["down_in_content"] = 0
+        return
+    st["down_in_content"] = 0
+    # 地址栏
+    if in_rect(x, y, ADDR_X, ADDR_Y, ADDR_W, ADDR_H):
+        cur = st["url"]
+        if st["mode"] == "home":
+            cur = ""
+        wem.input("输入网址", cur)
+        return
+    # 三个按钮
+    if y >= BTN_Y and y <= BTN_Y + BTN_H:
+        if x >= 56 and x <= 56 + BTN_W:
+            if len(st["history"]) > 0 and st["mode"] != "loading":
+                go_back()
+            else:
+                wem.toast("没有上一页")
+            return
+        if x >= 390 and x <= 390 + BTN_W:
+            if st["mode"] == "page" or st["mode"] == "error":
+                if len(st["hit_url"]) > 0:
+                    st["pending"] = st["hit_url"]
+                    st["mode"] = "loading"
+                    st["scroll"] = 0
+                    st["wait"] = 2
+            else:
+                wem.toast("请先打开一个页面")
+            return
+        if x >= 724 and x <= 724 + BTN_W:
+            go_home()
+            return
+    if st["mode"] == "home":
+        i = 0
+        while i < len(SITES):
+            sx = 56 + (i % 2) * 500
+            sy = 576 + (i // 2) * 208
+            if in_rect(x, y, sx, sy, 468, 188):
+                go(SITES[i]["url"], True)
+                return
+            i += 1
+        return
+    if st["mode"] == "error":
+        if in_rect(x, y, 168, 1180, 340, 100):
+            u = st["url"]
+            if len(u) > 0:
+                st["pending"] = u
+                st["mode"] = "loading"
+                st["err"] = ""
+                st["wait"] = 2
+            return
+        if in_rect(x, y, 572, 1180, 340, 100):
+            go_home()
+            return
+        return
+    if st["mode"] == "page":
+        if y < CONTENT_Y or y > CONTENT_BOTTOM:
+            return
+        nl = len(st["links"])
+        if nl == 0:
+            return
+        rel = y + st["scroll"] - st["links_top"]
+        if rel < -10:
+            return
+        idx = rel // LINK_STRIDE
+        if idx < 0 or idx >= nl:
+            return
+        ly = st["links_top"] + idx * LINK_STRIDE - st["scroll"]
+        if ly >= 556 and ly + LINK_H <= CONTENT_BOTTOM and y >= ly and y <= ly + LINK_H:
+            go(dget(st["links"][idx], "u", ""), True)
+
+def on_input(text):
+    u = normalize_url(text)
+    if len(u) == 0:
+        return
+    if st["mode"] == "home":
+        st["url"] = ""
+        go(u, False)
+    else:
+        go(u, True)
+
+def on_key(code):
+    if st["mode"] != "page":
+        return
+    if code == 114:
+        st["scroll"] = clamp(st["scroll"] + 420, 0, st["maxscroll"])
+    elif code == 115:
+        st["scroll"] = clamp(st["scroll"] - 420, 0, st["maxscroll"])

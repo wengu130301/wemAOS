@@ -1,0 +1,214 @@
+# 闻瓷 · wemAOS P3.14 启动器
+
+COL_BG = 0xFF0A0B0F
+COL_CARD = 0xFF15171D
+COL_CARD_HI = 0xFF1D2029
+COL_TEXT = 0xFFF3EFE4
+COL_DIM = 0xFF8F8A80
+COL_DIM2 = 0xFF625E58
+COL_ACC = 0xFFE1552A
+COL_TEAL = 0xFF3FB6A8
+
+MARGIN = 60
+GAP = 22
+TILE_W = 306
+TILE_H = 262
+GRID_Y = 640
+
+st = {"apps": [], "press": "", "down_t": 0, "down_x": 0, "down_y": 0, "long": 0,
+      "confirm": "", "confirm_name": "", "frame": 0, "now": 0}
+
+def refresh():
+    st["apps"] = sys.list_apps()
+
+def tile_x(i):
+    return MARGIN + (i % 3) * (TILE_W + GAP)
+
+def tile_y(i):
+    return GRID_Y + (i // 3) * (TILE_H + GAP)
+
+def hit_tile(x, y):
+    apps = st["apps"]
+    i = 0
+    while i < len(apps):
+        tx = tile_x(i)
+        ty = tile_y(i)
+        if in_rect(x, y, tx, ty, TILE_W, TILE_H):
+            return i
+        i += 1
+    return -1
+
+def draw_icon(x, y, a):
+    draw_badge(a["id"], a["glyph"], x, y, 100)
+    # 应用色印点（右下角，带卡片色描边）
+    wem.circle(x + 90, y + 90, 12, COL_CARD)
+    wem.circle(x + 90, y + 90, 8, a["color"])
+
+def draw_tile(i, pressed):
+    a = st["apps"][i]
+    x = tile_x(i)
+    y = tile_y(i)
+    if pressed:
+        wem.round_rect(x, y, TILE_W, TILE_H, 40, a["color"])
+        wem.round_rect(x + 4, y + 4, TILE_W - 8, TILE_H - 8, 36, COL_CARD_HI)
+    else:
+        wem.round_rect(x, y, TILE_W, TILE_H, 40, COL_CARD)
+        wem.ring(x + TILE_W - 44, y + 44, 8, 2.0, 0x33FFFFFF)
+    draw_icon(x + 26, y + 26, a)
+    wem.text(x + 26, y + 150, fit(a["name"], TILE_W - 52, 32), 32, COL_TEXT)
+    wem.circle(x + 34, y + 218, 5, a["color"])
+    if a["user"]:
+        wem.text(x + 48, y + 208, fit("用户 · 长按卸载", TILE_W - 74, 16), 16, COL_DIM)
+    else:
+        wem.text(x + 48, y + 208, "系统应用", 16, COL_DIM2)
+
+def draw_confirm():
+    wem.rect(0, 0, 1080, 2160, 0xB8000000)
+    wem.round_rect(120, 760, 840, 520, 44, 0xFF171A21)
+    wem.ring(120 + 840 - 88, 760 + 88, 30, 3.0, 0x66E1552A)
+    wem.text(168, 806, "卸载应用", 32, COL_TEXT)
+    wem.text(168, 890, fit(st["confirm_name"], 744, 32), 32, COL_ACC)
+    draw_wrap("将同时删除该应用及其数据文件，且不可恢复。", 168, 972, 744, 16, COL_DIM, 2)
+    wem.round_rect(168, 1130, 340, 108, 36, 0xFF23262E)
+    text_center(168 + 170, 1166, "取消", 32, COL_TEXT)
+    wem.round_rect(572, 1130, 340, 108, 36, 0xFF8E3A2A)
+    text_center(572 + 170, 1166, "卸载", 32, 0xFFFFFFFF)
+
+def draw_top():
+    wem.text(60, 112, "闻瓷系统 · Wemthon 运行时 · P3.14", 16, COL_DIM2)
+    wem.logo(54, 136, 384, COL_TEXT, 1.0)
+    wem.bigtext(60, 310, sys.clock(), 4, COL_TEXT)
+    wem.line(60, 486, 280, 486, 3.0, COL_ACC)
+    wem.text(60, 508, sys.date_cn() + "  " + sys.weekday(), 16, COL_DIM)
+
+    b = sys.battery()
+    chg = sys.charging()
+    wem.text(800, 316, "电池", 16, COL_DIM2)
+    wem.round_rect(800, 416, 220, 14, 7, 0xFF24272E)
+    if b < 0:
+        wem.text(800, 350, "--", 32, COL_DIM)
+        wem.text(800, 444, "未读到电量", 16, COL_DIM2)
+        return
+    if b > 100:
+        b = 100
+    wem.text(800, 350, str(b) + "%", 32, COL_TEXT)
+    fw = 220 * b // 100
+    if fw >= 14:
+        fc = COL_TEXT
+        if chg:
+            fc = COL_TEAL
+        wem.round_rect(800, 416, fw, 14, 7, fc)
+    else:
+        if fw > 0:
+            wem.circle(807, 423, 7, COL_TEXT)
+    if chg:
+        wem.text(800, 444, "充电中", 16, COL_TEAL)
+    else:
+        wem.text(800, 444, "未充电", 16, COL_DIM2)
+
+def on_start():
+    refresh()
+    wem.log("home started")
+
+def on_frame(t):
+    st["now"] = t
+    st["frame"] += 1
+    if st["frame"] == 1 or st["frame"] % 90 == 0:
+        refresh()
+    apps = st["apps"]
+    if st["press"] != "" and st["long"] == 0 and t - st["down_t"] >= 800:
+        st["long"] = 1
+        i = 0
+        while i < len(apps):
+            a = apps[i]
+            if a["id"] == st["press"] and a["user"]:
+                st["confirm"] = a["id"]
+                st["confirm_name"] = a["name"]
+                st["press"] = ""
+            i += 1
+
+    wem.clear(COL_BG)
+    wem.glow(900, 300, 560, 0x2CE1552A, 0.55)
+    wem.glow(180, 1500, 620, 0x1E3FB6A8, 0.5)
+    draw_top()
+
+    wem.text(60, 594, "应用", 16, COL_DIM2)
+    n = len(apps)
+    text_right(1020, 594, str(n) + " 个", 16, COL_DIM2)
+    i = 0
+    while i < n:
+        draw_tile(i, apps[i]["id"] == st["press"])
+        i += 1
+    if n == 0:
+        text_center(540, 900, "没有可启动的应用", 16, COL_DIM)
+
+    if len(apps) > 0 and tile_y(n - 1) + TILE_H > 1900:
+        wem.text(60, 1984, "应用较多，后续版本加入滚动", 16, COL_DIM2)
+
+    wem.text(60, 2036, "wemAOS · P3.14", 16, COL_DIM2)
+    text_right(1020, 2036, "轻点打开 · 长按用户应用卸载 · 音量键调亮度", 16, COL_DIM2)
+
+    if st["confirm"] != "":
+        draw_confirm()
+
+def on_down(x, y):
+    if st["confirm"] != "":
+        if y >= 1130 and y <= 1238:
+            if x >= 168 and x <= 508:
+                st["confirm"] = ""
+                st["confirm_name"] = ""
+            elif x >= 572 and x <= 912:
+                cid = st["confirm"]
+                cname = st["confirm_name"]
+                st["confirm"] = ""
+                st["confirm_name"] = ""
+                if sys.uninstall(cid):
+                    sys.toast("已卸载 " + cname)
+                refresh()
+        return
+    i = hit_tile(x, y)
+    if i >= 0:
+        st["press"] = st["apps"][i]["id"]
+        st["down_t"] = st["now"]
+        st["down_x"] = x
+        st["down_y"] = y
+        st["long"] = 0
+
+def on_move(x, y):
+    pid = st["press"]
+    if pid == "" or st["long"]:
+        return
+    dx = x - st["down_x"]
+    dy = y - st["down_y"]
+    if dx * dx + dy * dy > 3600:
+        st["press"] = ""
+
+def on_up(x, y):
+    if st["confirm"] != "":
+        return
+    pid = st["press"]
+    if pid == "":
+        return
+    st["press"] = ""
+    if st["long"]:
+        return
+    i = hit_tile(x, y)
+    if i >= 0 and st["apps"][i]["id"] == pid:
+        sys.launch(pid)
+
+def on_key(code):
+    if st["confirm"] != "":
+        return
+    b = sys.brightness()
+    if code == 115:
+        v = b + 10
+        if v > 100:
+            v = 100
+        sys.set_brightness(v)
+        sys.toast("亮度 " + str(v) + "%")
+    elif code == 114:
+        v = b - 10
+        if v < 5:
+            v = 5
+        sys.set_brightness(v)
+        sys.toast("亮度 " + str(v) + "%")

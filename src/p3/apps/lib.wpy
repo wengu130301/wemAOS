@@ -1,0 +1,77 @@
+# wemAOS P3 公共应用库（构建时自动拼在系统应用脚本最前面）
+# 只依赖 Wemthon 内置函数与 wem 绘图模块
+
+def dget(d, k, dv):
+    # 安全取字典键：不存在时返回默认值，杜绝「字典中不存在该键」崩溃
+    if k in d:
+        return d[k]
+    return dv
+
+def fit(s, maxw, size):
+    # 按像素宽度裁剪字符串（按字符截断，不破坏 UTF-8）
+    n = len(s)
+    if n == 0:
+        return ""
+    if wem.text_width(s, size) <= maxw:
+        return s
+    lo = 0
+    hi = n
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if wem.text_width(substr(s, 0, mid), size) <= maxw:
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo > 0:
+        return substr(s, 0, lo)
+    return ""
+
+def draw_wrap(s, x, y, maxw, size, color, maxlines):
+    # 自动换行绘制，返回实际占用的行数
+    pos = 0
+    n = len(s)
+    lines = 0
+    lh = size + 20
+    while pos < n and lines < maxlines:
+        rem = substr(s, pos, n - pos)
+        take = fit(rem, maxw, size)
+        if len(take) == 0:
+            take = substr(s, pos, 1)
+        wem.text(x, y, take, size, color)
+        pos += len(take)
+        y += lh
+        lines += 1
+    return lines
+
+def text_right(xr, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(xr - w, y, s, size, color)
+    return w
+
+def in_rect(x, y, rx, ry, rw, rh):
+    if x < rx or x > rx + rw:
+        return False
+    if y < ry or y > ry + rh:
+        return False
+    return True
+
+def text_center(cx, y, s, size, color):
+    w = wem.text_width(s, size)
+    wem.text(cx - w // 2, y, s, size, color)
+    return w
+
+def pad2(v):
+    if v < 10:
+        return "0" + str(v)
+    return str(v)
+
+def draw_badge(icon_id, glyph, x, y, size):
+    # 纸色圆角底 + 水墨图标（找不到图标时退回单字字形）
+    r = size * 3 // 10
+    wem.round_rect(x, y, size, size, r, 0xFFCFC5AE)
+    wem.round_rect(x + 2, y + 2, size - 4, size - 4, r - 2, 0xFFF3EDDF)
+    ok = wem.icon(icon_id, x + 4, y + 4, size - 8, 0xFF1B1814, 1.0)
+    if ok:
+        return
+    gw = wem.text_width(glyph, 32)
+    wem.text(x + size // 2 - gw // 2, y + size // 2 - 26, glyph, 32, 0xFF1B1814)

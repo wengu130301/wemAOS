@@ -1,0 +1,489 @@
+# 闻瓷 · wemAOS P3.14 网络（链路控制 + 实时诊断）
+# 恢复 P3.11 隐藏掉的网络入口：USB 联网 / Wi-Fi / 蜂窝 / 对时，全部走 sys.* 网络内建。
+# 诊断摘要直接读实时 dbg（sys.log_tail），不必重启就能看到 fwload / nd: / MISSING 证据。
+#
+# 轮询约定（踩过的坑）：
+#   - 通用任务轮询一律用 sys.cell_status()：它会 nj_poll() 收割任意后台任务并返回 busy/job，
+#     且不分配列表（旧镜像上 sys.wifi_scan() 每次调用泄漏 1 个 GC 根，约 120 次后必崩）。
+#   - sys.wifi_scan() 只在「启动扫描」和「收割结果」各调一次。
+#   - 绝不在 on_frame 里发起任何网络任务，只在 on_down / on_input 里发起。
+
+COL_BG = 0xFF0B0C10
+COL_CARD = 0xFF15171D
+COL_BTN = 0xFF232730
+COL_TEXT = 0xFFF3EFE4
+COL_DIM = 0xFF8F8A80
+COL_DIM2 = 0xFF625E58
+COL_ACC = 0xFFE1552A
+COL_TEAL = 0xFF3FB6A8
+COL_WARN = 0xFFD9A441
+
+st = {
+    "now": 0,
+    "poll_t": 0,
+    "net": {},
+    "cell": {},
+    "wifi": {},
+    "aps": [],
+    "busy": 0,
+    "jobname": "",
+    "job": "",
+    "job_t0": 0,
+    "msg": "",
+    "msg_until": 0,
+    "pend_ssid": "",
+    "diag": [],
+    "diag_total": 0,
+    "wf_scans": 0,
+    "wsc_supported": 0,
+    "wsc": {},
+}
+
+DIAG_KEYS = ["fwload", "nd:", "MISSING", "udc", "dhcp", "wlan", "modem",
+             "netstate", "gadget", "firmware", "not found", "ncm", "sim",
+             "wsc", "functionfs", "ffs"]
+
+def say(s):
+    st["msg"] = s
+    st["msg_until"] = st["now"] + 6000
+
+def job_running():
+    return st["job"] != ""
+
+def start_job(kind):
+    st["job"] = kind
+    st["job_t0"] = sys.now_ms()
+
+def fetch_aps():
+    # 收割扫描结果（wifi_scan 限次调用）
+    r = sys.wifi_scan("poll")
+    st["wifi"] = r
+    st["aps"] = dget(r, "aps", [])
+    st["wf_scans"] = st["wf_scans"] + 1
+
+def finish_job():
+    k = st["job"]
+    st["job"] = ""
+    if k == "scan":
+        fetch_aps()
+        n = len(st["aps"])
+        if n > 0:
+            say("扫描完成，找到 " + str(n) + " 个热点")
+        else:
+            say("扫描完成，没有找到热点")
+        return
+    if k == "conn":
+        st["wifi"] = sys.wifi_status()
+        if dget(st["wifi"], "connected", 0) == 1:
+            say("已连接 " + dget(st["wifi"], "ssid", ""))
+        else:
+            say("连接失败：" + dget(st["wifi"], "err", "未知错误"))
+        return
+    if k == "netup":
+        st["net"] = sys.net_status()
+        if dget(st["net"], "net_ok", 0) == 1:
+            say("USB 联网成功 · " + dget(st["net"], "iface", "") + " " + dget(st["net"], "ip", ""))
+        else:
+            say("USB 联网失败：" + dget(st["net"], "err", "未知错误"))
+        return
+    if k == "dial":
+        st["cell"] = sys.cell_status()
+        if dget(st["cell"], "connected", 0) == 1:
+            say("蜂窝已连接 · " + dget(st["cell"], "ip", ""))
+        else:
+            say("蜂窝连接失败：" + dget(st["cell"], "err", "未知错误"))
+        return
+
+def poll(t):
+    # 节流：600ms 一次，避免每帧都去读状态文件 / 收割任务
+    if t - st["poll_t"] < 600:
+        return
+    st["poll_t"] = t
+    c = sys.cell_status()
+    st["cell"] = c
+    busy = dget(c, "busy", 0)
+    st["jobname"] = dget(c, "job", "")
+    if job_running():
+        if busy == 0:
+            finish_job()
+        elif sys.now_ms() - st["job_t0"] > 40000:
+            say("任务超时（应用侧已放弃跟踪）")
+            st["job"] = ""
+    st["busy"] = busy
+    st["net"] = sys.net_status()
+    st["wsc_supported"] = dget(st["net"], "wsc", 0)
+
+def refresh_diag():
+    t = sys.log_tail(6000)
+    lines = split(t, "\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln != "":
+            j = 0
+            hit = False
+            while j < len(DIAG_KEYS):
+                if DIAG_KEYS[j] in ln:
+                    hit = True
+                    break
+                j += 1
+            if hit:
+                out.append(ln)
+        i += 1
+    st["diag"] = out
+    st["diag_total"] = len(lines)
+    if len(out) == 0:
+        say("实时日志里没有网络相关行（共 " + str(len(lines)) + " 行）")
+    else:
+        say("已刷新诊断 · 命中 " + str(len(out)) + " 行")
+
+def do_scan():
+    if job_running():
+        sys.toast("有网络任务进行中")
+        return
+    r = sys.wifi_scan("new")
+    st["wf_scans"] = st["wf_scans"] + 1
+    st["wifi"] = r
+    if dget(r, "busy", 0) == 1:
+        start_job("scan")
+        say("正在扫描 Wi-Fi…")
+        return
+    st["aps"] = dget(r, "aps", [])
+    n = len(st["aps"])
+    if n > 0:
+        say("扫描完成，找到 " + str(n) + " 个热点")
+    else:
+        say("扫描失败：" + dget(r, "err", "没有找到热点"))
+
+def do_connect(ssid, pwd):
+    r = sys.wifi_connect(ssid, pwd)
+    st["wifi"] = r
+    if dget(r, "busy", 0) == 1:
+        start_job("conn")
+        say("正在连接 " + ssid + "…")
+        return
+    if dget(r, "connected", 0) == 1:
+        say("已连接 " + ssid)
+    else:
+        say("连接失败：" + dget(r, "err", "未知错误"))
+
+def do_net_up():
+    if job_running():
+        sys.toast("有网络任务进行中")
+        return
+    sys.log_flush()
+    r = sys.net_up()
+    if dget(r, "busy", 0) == 1:
+        start_job("netup")
+        say("正在拉起 USB 联网（NCM + DHCP）…")
+        return
+    st["net"] = sys.net_status()
+    if dget(r, "ok", 0) == 1:
+        say("USB 联网成功 · " + dget(r, "iface", "") + " " + dget(r, "ip", ""))
+    else:
+        say("USB 联网失败：" + dget(r, "err", "未知错误"))
+
+def do_net_down():
+    if job_running() and st["job"] != "netup":
+        sys.toast("有网络任务进行中")
+        return
+    r = sys.net_down()
+    st["net"] = sys.net_status()
+    if dget(r, "ok", 0) == 1:
+        if st["job"] == "netup":
+            st["job"] = ""
+        say("已关闭 USB 联网")
+    else:
+        say("关闭 USB 联网失败：" + dget(r, "err", "未知错误"))
+
+def do_dial():
+    if job_running():
+        sys.toast("有网络任务进行中")
+        return
+    r = sys.cell_connect("")
+    if dget(r, "busy", 0) == 1:
+        start_job("dial")
+        say("正在拨号…")
+        return
+    st["cell"] = sys.cell_status()
+    if dget(r, "ok", 0) == 1:
+        say("蜂窝已连接")
+    else:
+        say("蜂窝连接失败：" + dget(r, "err", "未知错误"))
+
+def do_ntp():
+    # 注意：ntp_sync 是同步阻塞的，最长约 14 秒，期间界面不刷新
+    sys.toast("正在对时…")
+    r = sys.ntp_sync()
+    st["net"] = sys.net_status()
+    if dget(r, "ok", 0) == 1:
+        say("对时成功 · " + dget(r, "server", ""))
+    else:
+        say("对时失败：" + dget(r, "err", "未知错误"))
+
+def ap_row_y(i):
+    return 970 + i * 88
+
+def hit_ap(x, y):
+    i = 0
+    n = len(st["aps"])
+    if n > 4:
+        n = 4
+    while i < n:
+        if in_rect(x, y, 96, ap_row_y(i), 888, 76):
+            return i
+        i += 1
+    return -1
+
+def do_wsc():
+    if dget(st["net"], "wsc", 0) != 1:
+        say("当前镜像不支持 wsc，请先刷入含 wsc 的新版本")
+        return
+    r = sys.wsc_start()
+    st["wsc"] = r
+    if dget(r, "ok", 0) == 1:
+        say("wsc 已启动 · 配对码 " + dget(r, "code", "??????"))
+    else:
+        say("wsc 失败：" + dget(r, "err", "未知错误"))
+
+def on_start():
+    wem.log("net app started")
+    st["net"] = sys.net_status()
+    st["wsc_supported"] = dget(st["net"], "wsc", 0)
+    st["cell"] = sys.cell_status()
+
+def on_frame(t):
+    st["now"] = t
+    poll(t)
+    net = st["net"]
+    cell = st["cell"]
+    wifi = st["wifi"]
+
+    wem.clear(COL_BG)
+    wem.glow(980, 120, 620, 0x263FB6A8, 0.5)
+    wem.glow(120, 1900, 520, 0x1CE1552A, 0.5)
+
+    wem.text(72, 130, "网络", 32, COL_TEXT)
+    draw_badge("net", "网", 884, 116, 88)
+    sub = "USB 联网 · Wi-Fi · 蜂窝 · 对时"
+    subc = COL_DIM
+    if st["busy"] == 1:
+        sub = "后台任务进行中：" + st["jobname"]
+        subc = COL_WARN
+    wem.text(72, 186, sub, 16, subc)
+
+    # ---- 连接状态卡
+    wem.round_rect(56, 250, 968, 300, 44, COL_CARD)
+    wem.text(96, 290, "连接状态", 32, COL_TEXT)
+    ok = dget(net, "net_ok", 0) == 1
+    if ok:
+        s1 = "已联网 · " + dget(net, "iface", "?") + " · " + dget(net, "ip", "")
+        c1 = COL_TEAL
+    else:
+        s1 = "未联网"
+        c1 = COL_ACC
+    wem.text(96, 350, fit(s1, 880, 16), 16, c1)
+    dns = dget(net, "dns", "")
+    if dns == "":
+        dns = "—"
+    wem.text(96, 400, fit("DNS：" + dns + " / " + dget(net, "dns2", "—"), 880, 16), 16, COL_DIM)
+    err = dget(net, "err", "")
+    if err == "":
+        err = "无错误"
+    errc = COL_DIM2
+    if err != "无错误":
+        errc = COL_ACC
+    wem.text(96, 450, fit("错误：" + err, 880, 16), 16, errc)
+    if dget(net, "ntp_ok", 0) == 1:
+        tline = "对时：已同步 · " + dget(net, "server", "")
+        tc = COL_TEAL
+    else:
+        tline = "对时：未同步"
+        tc = COL_DIM
+    wem.text(96, 500, fit(tline, 880, 16), 16, tc)
+
+    # ---- USB 联网 + wsc 调试卡
+    wem.round_rect(56, 580, 968, 205, 44, COL_CARD)
+    wem.text(96, 616, "USB 联网 / wsc 原始 USB 调试", 32, COL_TEXT)
+    wem.text(96, 668, "wsc 不经过网卡/IP/TCP；直接走 USB 端点抓日志", 16, COL_DIM2)
+    wem.round_rect(96, 710, 200, 50, 20, COL_BTN)
+    text_center(196, 721, "USB 联网", 22, COL_TEXT)
+    wem.round_rect(308, 710, 250, 50, 20, COL_BTN)
+    text_center(433, 721, "关闭 USB 联网", 22, COL_TEXT)
+    wem.round_rect(570, 710, 200, 50, 20, COL_BTN)
+    text_center(670, 721, "启动 wsc", 22, COL_TEXT)
+    wem.round_rect(782, 710, 200, 50, 20, COL_BTN)
+    text_center(882, 721, "停止 wsc", 22, COL_TEXT)
+    if st["wsc_supported"] == 1:
+        wr = sys.wsc_status()
+        ws = "wsc：USB 原始端点 · 配对码 " + dget(st["wsc"], "code", "见启动提示")
+        if "running=1" in wr:
+            ws = "wsc 运行中 · 无网卡/IP · 配对码 " + dget(st["wsc"], "code", "")
+        if "connected=1" in wr:
+            ws = "wsc 已通过 USB 连接 · 无需网络"
+    else:
+        ws = "wsc：当前镜像不支持"
+    wem.text(96, 762, fit(ws, 880, 14), 14, COL_DIM)
+
+    # ---- Wi-Fi 卡
+    wem.round_rect(56, 800, 968, 560, 44, COL_CARD)
+    wem.text(96, 836, "Wi-Fi", 32, COL_TEXT)
+    wem.round_rect(760, 826, 220, 76, 30, COL_BTN)
+    text_center(760 + 110, 846, "扫描", 28, COL_TEXT)
+    wem.round_rect(556, 826, 180, 76, 30, COL_BTN)
+    text_center(556 + 90, 846, "断开", 28, COL_TEXT)
+    if dget(wifi, "connected", 0) == 1:
+        wline = "已连接：" + dget(wifi, "ssid", "")
+        wc = COL_TEAL
+    else:
+        werr = dget(wifi, "err", "")
+        if werr == "":
+            wline = "未连接 · 点「扫描」列出热点"
+            wc = COL_DIM
+        else:
+            wline = "未连接 · " + werr
+            wc = COL_ACC
+    wem.text(96, 916, fit(wline, 880, 16), 16, wc)
+
+    aps = st["aps"]
+    i = 0
+    while i < len(aps) and i < 4:
+        ap = aps[i]
+        y = ap_row_y(i)
+        wem.round_rect(96, y, 888, 76, 26, COL_BTN)
+        ssid = dget(ap, "ssid", "?")
+        wem.text(124, y + 24, fit(ssid, 560, 24), 24, COL_TEXT)
+        tag = "信号 " + str(dget(ap, "signal", 0))
+        if dget(ap, "privacy", 0) == 1:
+            tag = tag + " · 加密"
+        text_right(952, y + 28, tag, 16, COL_DIM)
+        i += 1
+    if len(aps) == 0:
+        wem.text(96, 990, "（还没有扫描结果）", 16, COL_DIM2)
+    elif len(aps) > 4:
+        wem.text(96, 1326, "仅显示前 4 个热点，共 " + str(len(aps)) + " 个", 16, COL_DIM2)
+
+    # ---- 蜂窝卡
+    wem.round_rect(56, 1390, 968, 250, 44, COL_CARD)
+    wem.text(96, 1426, "蜂窝 / SIM", 32, COL_TEXT)
+    if dget(cell, "modem_up", 0) == 1:
+        m1 = "基带：已就绪"
+        m1c = COL_TEAL
+    else:
+        m1 = "基带：未就绪（缺 modem.mdt / mba.mbn 时无法加载）"
+        m1c = COL_ACC
+    wem.text(96, 1486, fit(m1, 880, 16), 16, m1c)
+    m2 = "SIM：" + str(dget(cell, "sim_ready", 0)) + " · 注册：" + str(dget(cell, "registered", 0))
+    m2 = m2 + " · 运营商：" + dget(cell, "carrier", "—") + " · 信号 " + str(dget(cell, "signal", 0))
+    wem.text(96, 1536, fit(m2, 880, 16), 16, COL_DIM)
+    cerr = dget(cell, "err", "")
+    if cerr == "":
+        cerr = "无错误"
+    cerrc = COL_DIM2
+    if cerr != "无错误":
+        cerrc = COL_ACC
+    wem.text(96, 1586, fit("错误：" + cerr, 560, 16), 16, cerrc)
+    wem.round_rect(696, 1548, 140, 68, 26, COL_BTN)
+    text_center(696 + 70, 1566, "连接", 24, COL_TEXT)
+    wem.round_rect(846, 1548, 140, 68, 26, COL_BTN)
+    text_center(846 + 70, 1566, "断开", 24, COL_TEXT)
+
+    # ---- 操作行
+    wem.round_rect(96, 1700, 280, 90, 32, COL_BTN)
+    text_center(96 + 140, 1724, "立即对时", 28, COL_TEXT)
+    wem.round_rect(416, 1700, 280, 90, 32, COL_BTN)
+    text_center(416 + 140, 1724, "刷新诊断", 28, COL_TEXT)
+    wem.round_rect(736, 1700, 248, 90, 32, COL_BTN)
+    text_center(736 + 124, 1724, "保存日志", 28, COL_TEXT)
+
+    # ---- 诊断摘要卡
+    wem.round_rect(56, 1820, 968, 270, 44, COL_CARD)
+    wem.text(96, 1850, "诊断摘要（实时日志）", 32, COL_TEXT)
+    dl = st["diag"]
+    if len(dl) == 0:
+        wem.text(96, 1916, "点「刷新诊断」读取 fwload / nd: / MISSING 等证据", 16, COL_DIM2)
+    else:
+        n = len(dl)
+        start = n - 4
+        if start < 0:
+            start = 0
+        j = start
+        y = 1912
+        while j < n:
+            wem.text(96, y, fit(dl[j], 880, 16), 16, COL_DIM)
+            y += 38
+            j += 1
+        wem.text(96, 2056, "命中 " + str(n) + " 行 / 采样 " + str(st["diag_total"]) + " 行", 16, COL_DIM2)
+
+    # ---- 底部消息
+    if st["msg_until"] > t and st["msg"] != "":
+        wem.text(72, 2110, fit(st["msg"], 900, 16), 16, COL_WARN)
+    else:
+        wem.text(72, 2110, "完整自检请侧载 netcheck.wpy · 报告落盘 d.netcheck.report", 16, COL_DIM2)
+
+def on_down(x, y):
+    # USB 联网 / 关闭 USB 联网 / wsc
+    if in_rect(x, y, 96, 710, 200, 50):
+        do_net_up()
+        return
+    if in_rect(x, y, 308, 710, 250, 50):
+        do_net_down()
+        return
+    if in_rect(x, y, 570, 710, 200, 50):
+        do_wsc()
+        return
+    if in_rect(x, y, 782, 710, 200, 50):
+        if st["wsc_supported"] == 1:
+            sys.wsc_stop()
+            say("wsc 已停止")
+        return
+    # Wi-Fi 扫描 / 断开
+    if in_rect(x, y, 760, 826, 220, 76):
+        do_scan()
+        return
+    if in_rect(x, y, 556, 826, 180, 76):
+        sys.wifi_disconnect()
+        st["wifi"] = sys.wifi_status()
+        say("已断开 Wi-Fi")
+        return
+    # 热点行
+    i = hit_ap(x, y)
+    if i >= 0:
+        ap = st["aps"][i]
+        ssid = dget(ap, "ssid", "")
+        if dget(ap, "privacy", 0) == 1:
+            st["pend_ssid"] = ssid
+            wem.input("Wi-Fi 密码：" + ssid, "")
+        else:
+            do_connect(ssid, "")
+        return
+    # 蜂窝
+    if in_rect(x, y, 696, 1548, 140, 68):
+        do_dial()
+        return
+    if in_rect(x, y, 846, 1548, 140, 68):
+        sys.cell_disconnect()
+        st["cell"] = sys.cell_status()
+        say("已断开蜂窝")
+        return
+    # 对时 / 诊断 / 保存日志
+    if in_rect(x, y, 96, 1700, 280, 90):
+        do_ntp()
+        return
+    if in_rect(x, y, 416, 1700, 280, 90):
+        refresh_diag()
+        return
+    if in_rect(x, y, 736, 1700, 248, 90):
+        ok = sys.log_flush()
+        if ok == 1:
+            sys.toast("日志已落盘（wem.log + logdump）")
+        else:
+            sys.toast("数据区未就绪，只写了 logdump")
+
+def on_input(text):
+    ssid = st["pend_ssid"]
+    st["pend_ssid"] = ""
+    if ssid == "":
+        return
+    do_connect(ssid, text)

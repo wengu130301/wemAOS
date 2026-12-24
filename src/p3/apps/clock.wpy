@@ -1,0 +1,164 @@
+# 闻瓷 · wemAOS P3.14 时钟 / 秒表计时器
+
+COL_BG = 0xFF0B0C10
+COL_CARD = 0xFF15171D
+COL_BTN = 0xFF232730
+COL_TEXT = 0xFFF3EFE4
+COL_DIM = 0xFF8F8A80
+COL_DIM2 = 0xFF625E58
+COL_ACC = 0xFFE1552A
+COL_TEAL = 0xFF3FB6A8
+
+st = {"now": 0, "rem": 0, "end": 0, "running": 0, "done_t": -99999, "flashes": 0}
+
+def set_preset(minutes):
+    add = minutes * 60000
+    if st["running"]:
+        st["end"] += add
+        st["rem"] += add
+    else:
+        st["rem"] += add
+        if st["rem"] > 99 * 60000:
+            st["rem"] = 99 * 60000
+
+def reset_timer():
+    st["running"] = 0
+    st["rem"] = 0
+    st["end"] = 0
+    st["done_t"] = -99999
+
+def toggle_timer():
+    now = st["now"]
+    if st["running"]:
+        r = st["end"] - now
+        if r < 0:
+            r = 0
+        st["rem"] = r
+        st["running"] = 0
+    else:
+        if st["rem"] <= 0:
+            st["rem"] = 60000
+        st["end"] = now + st["rem"]
+        st["running"] = 1
+
+def on_start():
+    wem.log("clock started")
+
+def on_frame(t):
+    st["now"] = t
+    if st["running"]:
+        r = st["end"] - t
+        if r <= 0:
+            r = 0
+            st["running"] = 0
+            st["rem"] = 0
+            st["done_t"] = t
+            sys.toast("计时结束")
+            wem.log("timer finished")
+        else:
+            st["rem"] = r
+
+    fmt = sys.get("fmt24")
+    wem.clear(COL_BG)
+    wem.glow(540, 900, 640, 0x1E3FB6A8, 0.55)
+    wem.glow(900, 220, 520, 0x1CE1552A, 0.5)
+
+    wem.text(72, 130, "时钟", 32, COL_TEXT)
+    draw_badge("clock", "钟", 884, 116, 88)
+    wem.text(72, 186, sys.date_cn() + " · " + sys.weekday(), 16, COL_DIM)
+
+    # 大时间
+    nows = sys.clock_sec()
+    tw = wem.big_width(nows, 4)
+    wem.bigtext(540 - tw // 2, 300, nows, 4, COL_TEXT)
+    if fmt:
+        sub = "24 小时制 · 自动走时"
+    else:
+        sub = "12 小时制 · 自动走时"
+    text_center(540, 480, sub, 16, COL_DIM)
+    wem.line(460, 530, 620, 530, 2.0, COL_ACC)
+
+    # ---- 计时器卡片
+    wem.round_rect(56, 620, 968, 1150, 44, COL_CARD)
+    wem.text(100, 660, "计时器", 32, COL_TEXT)
+    if st["running"]:
+        s_txt = "正在计时"
+        s_col = COL_TEAL
+    elif st["rem"] > 0:
+        s_txt = "已暂停"
+        s_col = COL_DIM
+    else:
+        s_txt = "未开始"
+        s_col = COL_DIM2
+    text_right(980, 668, s_txt, 16, s_col)
+
+    rem = st["rem"]
+    mm = rem // 60000
+    ss = (rem // 1000) % 60
+    disp = pad2(mm) + ":" + pad2(ss)
+    dw = wem.big_width(disp, 5)
+
+    # 呼吸光晕
+    br = 0.5 + 0.5 * wem.sin(t * 0.003)
+    if st["running"]:
+        wem.glow(540, 850, 330, 0x443FB6A8, 0.55 + 0.35 * br)
+    else:
+        wem.glow(540, 850, 260, 0x22E1552A, 0.5)
+
+    # 到点涟漪（画在数字下层，不遮挡读数）
+    age = t - st["done_t"]
+    if age >= 0 and age < 3200:
+        k = age / 3200.0
+        rr = 150.0 + 330.0 * k
+        aa = int((1.0 - k) * 210.0)
+        wem.ring(540, 900, rr, 7.0 - 4.0 * k, wem.rgba(63, 182, 168, aa))
+        wem.ring(540, 900, rr * 0.72, 4.0 - 2.0 * k, wem.rgba(63, 182, 168, aa))
+
+    if st["running"]:
+        wem.bigtext(540 - dw // 2, 790, disp, 5, COL_TEXT)
+    else:
+        wem.bigtext(540 - dw // 2, 790, disp, 5, COL_DIM)
+
+    text_center(540, 1050, "点预设加减时间，开始后可暂停/继续", 16, COL_DIM2)
+
+    # 预设按钮
+    lab = ["+1 分", "+5 分", "+10 分", "重置"]
+    i = 0
+    while i < 4:
+        bx = 80 + i * 240
+        wem.round_rect(bx, 1130, 200, 104, 34, COL_BTN)
+        text_center(bx + 100, 1162, lab[i], 32, COL_TEXT)
+        i += 1
+
+    # 开始 / 暂停大按钮
+    if st["running"]:
+        wem.round_rect(140, 1300, 800, 140, 60, 0xFF2A2E36)
+        text_center(540, 1348, "暂停计时", 32, COL_TEXT)
+        wem.ring(540, 1370, 64, 3.0, 0x663FB6A8)
+    else:
+        wem.round_rect(140, 1300, 800, 140, 60, COL_ACC)
+        wem.glow(540, 1370, 300, 0x33E1552A, 0.5)
+        text_center(540, 1348, "开始计时", 32, 0xFFFFFFFF)
+
+    text_center(540, 1500, "计时期间请保持在时钟应用内", 16, COL_DIM2)
+    wem.text(72, 2036, "wemAOS · 时钟", 16, COL_DIM2)
+    text_right(1008, 2036, sys.clock(), 16, COL_DIM2)
+
+def on_down(x, y):
+    # 预设按钮
+    i = 0
+    while i < 4:
+        bx = 80 + i * 240
+        if in_rect(x, y, bx, 1130, 200, 104):
+            if i == 0:
+                set_preset(1)
+            elif i == 1:
+                set_preset(5)
+            elif i == 2:
+                set_preset(10)
+            else:
+                reset_timer()
+            return
+        i += 1
+    if in_rect(x, y, 140, 1300, 800, 140):
+        toggle_timer()
